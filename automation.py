@@ -234,6 +234,21 @@ class HotelAutomation:
         for booking in bookings:
             booking_id = booking.get("booking_id")
             existing = db.execute_one("SELECT id FROM bookings WHERE id = ?", (booking_id,))
+            incoming_room = booking.get("room")
+            current = db.execute_one(
+                "SELECT assigned_room FROM bookings WHERE id = ?",
+                (booking_id,),
+            )
+            # The booking report is refreshed only once per hotel hour. Do not
+            # erase a room assigned successfully by this worker when that
+            # stale report still contains room=null.
+            if (
+                incoming_room is None
+                and current
+                and current["assigned_room"] is not None
+                and booking.get("status") not in ("checked_out", "completed", "cancelled")
+            ):
+                incoming_room = current["assigned_room"]
             
             booking_data = {
                 "id": booking_id,
@@ -241,7 +256,7 @@ class HotelAutomation:
                 "room_type": booking.get("room_type"),
                 "accessibility_required": booking.get("step_free", False),  # API uses "step_free"
                 "status": booking.get("status"),
-                "assigned_room": booking.get("room"),  # API uses "room"
+                "assigned_room": incoming_room,  # API uses "room"
                 "special_requests": booking.get("comment", ""),
                 "children": booking.get("children", 0),
                 "nights": booking.get("nights", 1),

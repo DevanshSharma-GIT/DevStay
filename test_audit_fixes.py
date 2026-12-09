@@ -63,6 +63,30 @@ def test_room_planner_excludes_rooms_reserved_by_other_bookings(monkeypatch):
     assert room["id"] == "102"
 
 
+def test_booking_snapshot_does_not_erase_recent_assignment(monkeypatch):
+    database = Database(":memory:")
+    database.insert("bookings", {
+        "id": "B1", "room_type": "single", "status": "confirmed",
+        "assigned_room": "101",
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+    monkeypatch.setattr(
+        automation_module.api,
+        "get_bookings",
+        lambda: [{
+            "booking_id": "B1", "guest": "Guest", "room_type": "single",
+            "status": "confirmed", "room": None,
+        }],
+    )
+
+    automation_module.HotelAutomation().sync_bookings()
+
+    booking = database.execute_one(
+        "SELECT assigned_room FROM bookings WHERE id = ?", ("B1",)
+    )
+    assert booking["assigned_room"] == "101"
+
+
 def test_message_topics_and_escalation_rules():
     engine = HotelAutomation()
     assert engine.message_topics("The power socket has a burning smell", True) == ["room_problem", "safety"]
