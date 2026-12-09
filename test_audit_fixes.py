@@ -51,6 +51,8 @@ def test_message_topics_and_escalation_rules():
     assert engine.message_topics("The power socket has a burning smell", True) == ["room_problem", "safety"]
     assert engine.message_topics("I want my money back", False, True) == ["refund"]
     assert engine.message_topics("Is parking available?") == ["question"]
+    assert "cannot promise a refund" in engine.generate_reply("I want a refund", True)
+    assert "maintenance" in engine.generate_reply("The shower is broken")
 
 
 def test_api_marks_finished_day_inactive_and_handles_410():

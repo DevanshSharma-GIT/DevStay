@@ -80,6 +80,7 @@ class HotelAutomation:
             # Sync rooms and bookings
             self.sync_rooms()
             self.sync_bookings()
+            self.reconcile_jobs_and_staff()
 
             # Automation logic
             self.handle_new_bookings(hotel_time)
@@ -158,8 +159,8 @@ class HotelAutomation:
                 event_id = event.get("event_id", event.get("id"))
                 event_type = event.get("type")
                 data = event.get("data", {})
-                if event_id:
-                    self.last_event_id = max(self.last_event_id, int(event_id))
+                if event_id is not None:
+                    self.last_event_id = str(event_id)
                 logger.info(f"Processing event {event_id}: {event_type}")
 
                 if event_type == "booking.created":
@@ -182,9 +183,11 @@ class HotelAutomation:
                     logger.info(f"Booking update {event_type}: {data.get('booking_id')}")
 
             next_after = page.get("next") or page.get("next_after") or page.get("cursor")
-            if next_after is None or int(next_after) == self.last_event_id:
+            if next_after is None or str(next_after) == str(self.last_event_id):
                 break
-            self.last_event_id = int(next_after)
+            # The API's pagination cursor is numeric even when event_id is opaque
+            # (for example, E13). Persist the pagination cursor, not the event ID.
+            self.last_event_id = str(next_after)
         self.save_cursor()
 
     def sync_rooms(self):
@@ -195,7 +198,10 @@ class HotelAutomation:
 
         for room in rooms:
             room_id = room.get("room")  # API uses "room" not "id"
-            existing = db.execute_one("SELECT id FROM rooms WHERE id = ?", (room_id,))
+            existing = db.execute_one(
+                "SELECT id, maintenance_status FROM rooms WHERE id = ?",
+                (room_id,),
+            )
             
             # Map API fields to database fields
             maintenance_status = (
@@ -249,6 +255,58 @@ class HotelAutomation:
                 db.update("bookings", booking_data, {"id": booking_id})
             else:
                 db.insert("bookings", booking_data)
+
+    def reconcile_jobs_and_staff(self):
+        """Use the live room state to close completed work and free staff."""
+        for assignment in db.execute("""
+            SELECT s.job_id, s.job_type
+            FROM staff_assignments s
+            LEFT JOIN cleaning_jobs c ON s.job_type = 'cleaning' AND s.job_id = c.id
+            LEFT JOIN repair_jobs r ON s.job_type = 'repair' AND s.job_id = r.id
+            WHERE s.status = 'working'
+              AND (c.status = 'completed' OR r.status = 'completed'
+                   OR (c.id IS NULL AND r.id IS NULL))
+        """):
+            db.update("staff_assignments", {
+                "status": "completed",
+                "end_time": datetime.utcnow().isoformat(),
+            }, {"job_id": assignment["job_id"], "status": "working"})
+
+        for job in db.execute("""
+            SELECT * FROM cleaning_jobs
+            WHERE status IN ('pending', 'in_progress')
+        """):
+            room = db.execute_one(
+                "SELECT occupancy_status, cleanliness_status FROM rooms WHERE id = ?",
+                (job["room_id"],),
+            )
+            if room and room["cleanliness_status"] == "clean":
+                db.update("cleaning_jobs", {
+                    "status": "completed",
+                    "completed_at": datetime.utcnow().isoformat(),
+                }, {"id": job["id"]})
+                db.update("staff_assignments", {
+                    "status": "completed",
+                    "end_time": datetime.utcnow().isoformat(),
+                }, {"job_id": job["id"], "status": "working"})
+
+        for job in db.execute("""
+            SELECT * FROM repair_jobs
+            WHERE status IN ('pending', 'in_progress')
+        """):
+            room = db.execute_one(
+                "SELECT maintenance_status FROM rooms WHERE id = ?",
+                (job["room_id"],),
+            )
+            if room and room["maintenance_status"] == "working":
+                db.update("repair_jobs", {
+                    "status": "completed",
+                    "completed_at": datetime.utcnow().isoformat(),
+                }, {"id": job["id"]})
+                db.update("staff_assignments", {
+                    "status": "completed",
+                    "end_time": datetime.utcnow().isoformat(),
+                }, {"job_id": job["id"], "status": "working"})
 
     def handle_new_bookings(self, hotel_time):
         """Handle new bookings by pre-allocating rooms."""
@@ -339,6 +397,9 @@ class HotelAutomation:
                 WHERE status = 'pending' 
                   AND room_id NOT IN (
                       SELECT id FROM rooms WHERE occupancy_status = 'occupied'
+                  )
+                  AND room_id IN (
+                      SELECT id FROM rooms WHERE cleanliness_status = 'dirty'
                   )
                 ORDER BY 
                     CASE WHEN priority = 'inspection' THEN 0 ELSE 1 END,
@@ -473,6 +534,58 @@ class HotelAutomation:
                     "reply_topics": json.dumps(topics),
                     "api_result": json.dumps({"status": "already_replied"}),
                 }, {"id": msg["id"]})
+            elif api.last_error_status == 404 and "No such message" in (api.last_error_message or ""):
+                db.update("guest_messages", {
+                    "status": "failed",
+                    "api_result": json.dumps({
+                        "status": "not_found",
+                        "error": api.last_error_message,
+                    }),
+                }, {"id": msg["id"]})
+
+    @staticmethod
+    def generate_reply(text: str, escalate: bool = False) -> str:
+        """Create a truthful operational reply without promising policy outcomes."""
+        lowered = text.lower()
+        if escalate and any(word in lowered for word in ("refund", "money back", "compensation")):
+            return (
+                "I’m sorry this happened. I’ve sent your request to the manager for review; "
+                "I cannot promise a refund, but the request has been escalated."
+            )
+        if escalate:
+            return (
+                "Thank you for reporting this. Your message has been escalated to the hotel "
+                "team for immediate attention, and staff will follow up promptly."
+            )
+        if any(word in lowered for word in ("broken", "repair", "water", "air conditioning", "shower")):
+            return (
+                "Thank you for letting us know. I’ve recorded the room problem and sent it "
+                "to maintenance for attention as soon as possible."
+            )
+        if any(word in lowered for word in ("noise", "loud", "shouting")):
+            return (
+                "Thank you for letting us know. We’ve recorded the noise complaint and will "
+                "ask the hotel team to investigate."
+            )
+        if any(word in lowered for word in ("late", "delayed", "flight")):
+            return (
+                "Thank you for the update. We’ve recorded your late-arrival message and the "
+                "hotel team will review the arrival arrangements."
+            )
+        if any(word in lowered for word in ("early", "ahead of time")):
+            return (
+                "Thank you for asking. We’ve recorded your early-check-in request; the hotel "
+                "team will confirm what is possible based on availability."
+            )
+        if any(word in lowered for word in ("lost", "missing", "jacket", "property")):
+            return (
+                "Thank you for reporting this. We’ve recorded the lost-property details and "
+                "the hotel team will check with reception."
+            )
+        return (
+            "Thank you for your message. We’ve recorded your question and the hotel team "
+            "will review it and respond with the relevant information."
+        )
 
     @staticmethod
     def message_topics(text: str, safety: bool = False, refund: bool = False) -> List[str]:
