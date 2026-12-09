@@ -127,7 +127,9 @@ floor one. Active bookings already holding a room are excluded from selection.
 Assignments are attempted for new bookings and retried for every active
 unassigned booking each cycle. Arrival and booking-created events also seed a
 complete local booking record when the hourly booking report has not exposed
-the booking yet, allowing assignment in the same cycle.
+the booking yet, allowing assignment in the same cycle. If a suitable room is
+not found, the worker refreshes the room snapshot once and retries before
+leaving the booking waiting.
 
 ### Cleaning
 

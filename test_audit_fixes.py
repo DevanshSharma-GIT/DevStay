@@ -130,6 +130,29 @@ def test_arrival_retry_reassigns_active_unassigned_bookings(monkeypatch):
     assert attempts == ["B1"]
 
 
+def test_arrival_retry_refreshes_stale_room_snapshot(monkeypatch):
+    database = Database(":memory:")
+    database.insert("bookings", {
+        "id": "B1", "room_type": "single", "status": "in_house",
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+    engine = automation_module.HotelAutomation()
+    attempts = []
+    refreshes = []
+
+    def assign(booking_id):
+        attempts.append(booking_id)
+        return len(attempts) == 2
+
+    monkeypatch.setattr(engine, "assign_booking", assign)
+    monkeypatch.setattr(engine, "sync_rooms", lambda: refreshes.append(True))
+
+    engine.handle_arrivals(720)
+
+    assert attempts == ["B1", "B1"]
+    assert refreshes == [True]
+
+
 def test_room_planner_excludes_rooms_reserved_by_other_bookings(monkeypatch):
     database = Database(":memory:")
     for room_id in ("101", "102"):

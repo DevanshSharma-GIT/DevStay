@@ -354,11 +354,19 @@ class HotelAutomation:
             WHERE status NOT IN ('checked_out', 'completed', 'cancelled')
               AND assigned_room IS NULL
         """)
+        refreshed_rooms = False
 
         for booking in bookings:
             # Retry every cycle so a booking that appeared after its arrival
             # event is assigned as soon as the API exposes its details.
-            if not self.assign_booking(booking["id"]):
+            assigned = self.assign_booking(booking["id"])
+            if not assigned and not refreshed_rooms:
+                # A room snapshot can be stale independently of the booking
+                # snapshot. Refresh once before declaring the arrival blocked.
+                self.sync_rooms()
+                refreshed_rooms = True
+                assigned = self.assign_booking(booking["id"])
+            if not assigned:
                 logger.warning(
                     "Waiting booking %s still has no suitable assigned room",
                     booking["id"],
