@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>DevStay | Operations</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <header class="header">
+    <div>
+      <h1>DevStay</h1>
+      <p class="muted">Autonomous hotel operations</p>
+    </div>
+    <div class="header-status">
+      <span id="api-status" class="status-badge">API: unknown</span>
+      <span id="sim-status" class="status-badge">Simulation: unknown</span>
+      <strong id="hotel-time">--:--</strong>
+    </div>
+  </header>
+
+  <main class="main">
+    <section class="section status-grid" id="overview">
+      <article class="status-card"><span>Occupied</span><strong id="occupied">—</strong></article>
+      <article class="status-card"><span>Vacant</span><strong id="vacant">—</strong></article>
+      <article class="status-card"><span>Clean</span><strong id="clean">—</strong></article>
+      <article class="status-card"><span>Dirty</span><strong id="dirty">—</strong></article>
+      <article class="status-card"><span>Cleaning queue</span><strong id="cleaning-count">—</strong></article>
+      <article class="status-card"><span>Repair queue</span><strong id="repair-count">—</strong></article>
+      <article class="status-card"><span>Inspection holds</span><strong id="hold-count">—</strong></article>
+      <article class="status-card"><span>Last sync</span><strong id="last-sync">—</strong></article>
+    </section>
+
+    <section class="section panel">
+      <div class="section-heading"><h2>System health</h2><span id="health">Waiting for live data</span></div>
+      <p id="connection-info" class="muted">No live snapshot yet.</p>
+    </section>
+
+    <section class="section panel">
+      <div class="section-heading"><h2>Rooms</h2><span>20 rooms · grouped by floor</span></div>
+      <div id="rooms" class="floor-grid"></div>
+    </section>
+
+    <section class="section two-column">
+      <article class="panel"><div class="section-heading"><h2>Bookings & arrivals</h2><span id="booking-count"></span></div><div id="bookings"></div></article>
+      <article class="panel"><div class="section-heading"><h2>Cleaning</h2><span id="cleaner-status"></span></div><div id="cleaning"></div></article>
+    </section>
+
+    <section class="section two-column">
+      <article class="panel"><div class="section-heading"><h2>Repairs</h2><span id="technician-status"></span></div><div id="repairs"></div></article>
+      <article class="panel"><div class="section-heading"><h2>Inspections</h2><span></span></div><div id="inspections"></div></article>
+    </section>
+
+    <section class="section panel"><div class="section-heading"><h2>Guest messages</h2><span id="message-count"></span></div><div id="messages"></div></section>
+    <section class="section panel"><div class="section-heading"><h2>Activity log</h2><span>Newest first</span></div><div id="activity" class="activity-log"></div></section>
+  </main>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

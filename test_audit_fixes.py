@@ -1,0 +1,52 @@
+"""Focused regression tests for the audit fixes."""
+from pathlib import Path
+from unittest.mock import Mock
+
+from automation import (
+    ARRIVAL_WAIT_TIMEOUT,
+    CLEANING_DEADLINE,
+    REPAIR_DEADLINE,
+    REPLY_DEADLINE,
+    SAFETY_REPLY_DEADLINE,
+    HotelAutomation,
+)
+from database import Database
+from hotel_api import HotelAPI
+
+
+def test_deadlines_are_hotel_minutes():
+    assert (ARRIVAL_WAIT_TIMEOUT, CLEANING_DEADLINE, REPAIR_DEADLINE) == (30, 240, 120)
+    assert (REPLY_DEADLINE, SAFETY_REPLY_DEADLINE) == (120, 30)
+
+
+def test_existing_schema_migrates_legacy_message_columns():
+    database = Database(":memory:")
+    columns = {row[1] for row in database.execute("PRAGMA table_info(guest_messages)")}
+    assert {"message_id", "text", "content", "received_at", "created_at"} <= columns
+
+
+def test_message_topics_and_escalation_rules():
+    engine = HotelAutomation()
+    assert engine.message_topics("The power socket has a burning smell", True) == ["room_problem", "safety"]
+    assert engine.message_topics("I want my money back", False, True) == ["refund"]
+    assert engine.message_topics("Is parking available?") == ["question"]
+
+
+def test_api_marks_finished_day_inactive_and_handles_410():
+    api = HotelAPI()
+    finished = Mock(status_code=200)
+    finished.json.return_value = {"finished": True, "hotel_time": "22:00"}
+    assert api._handle_response(finished, "status")["finished"] is True
+    assert api.simulation_active is False
+
+    over = Mock(status_code=410, text='{"error":"The hotel day is over."}')
+    assert api._handle_response(over, "rooms") is None
+    assert api.simulation_active is False
+
+
+def test_dashboard_is_single_scrollable_page():
+    html = Path(__file__).parent.joinpath("templates", "dashboard.html").read_text()
+    assert "<nav" not in html
+    for section in ("Rooms", "Bookings & arrivals", "Cleaning", "Repairs",
+                    "Guest messages", "Inspections", "Activity log"):
+        assert section in html
