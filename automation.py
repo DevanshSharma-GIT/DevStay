@@ -110,7 +110,6 @@ class HotelAutomation:
         new_day = (
             previous_minutes is not None
             and hotel_time < previous_minutes - 60
-            and (was_finished or previous_minutes >= 21 * 60)
         )
         run_ended = finished and not was_finished
         if new_day or run_ended:
@@ -899,7 +898,12 @@ class HotelAutomation:
 
     def handle_inspector_notice(self, data: Dict, hotel_time):
         """Handle inspector notification with room relocation workflow."""
-        notice_text = data.get("text", "")
+        notice_text = (
+            data.get("text")
+            or data.get("message")
+            or data.get("content")
+            or ""
+        )
         logger.info(f"Processing inspector notice: {notice_text}")
         
         # Extract room numbers from notice text
@@ -1077,6 +1081,7 @@ class HotelAutomation:
             
             if hold:
                 self.release_inspection_hold(hold[0])
+                db.update("rooms", {"inspection_hold": 0}, {"id": room_id})
                 logger.info(f"Inspection completed for room {room_id}, hold released")
 
 

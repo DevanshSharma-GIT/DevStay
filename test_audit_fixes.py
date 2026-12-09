@@ -46,6 +46,48 @@ def test_new_hotel_day_clears_previous_run_state(monkeypatch):
     assert database.execute_one("SELECT last_event_id FROM api_events_cursor")[0] == 0
 
 
+def test_time_rollback_clears_stale_inspection_holds(monkeypatch):
+    database = Database(":memory:")
+    database.insert("run_state", {"key": "last_hotel_time", "value": "900"})
+    database.insert("run_state", {"key": "finished", "value": "0"})
+    database.insert("rooms", {
+        "id": "302", "floor": 3, "room_type": "double",
+        "occupancy_status": "vacant", "cleanliness_status": "clean",
+        "maintenance_status": "working", "inspection_hold": 1,
+    })
+    database.insert("inspection_holds", {
+        "id": "hold-1", "room_id": "302", "status": "pending",
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+
+    automation_module.HotelAutomation().prepare_simulation_run(360, False)
+
+    assert database.execute("SELECT * FROM rooms") == []
+    assert database.execute("SELECT * FROM inspection_holds") == []
+
+
+def test_completed_inspection_releases_room_hold(monkeypatch):
+    database = Database(":memory:")
+    database.insert("rooms", {
+        "id": "302", "floor": 3, "room_type": "double",
+        "occupancy_status": "vacant", "cleanliness_status": "clean",
+        "maintenance_status": "working", "inspection_hold": 1,
+    })
+    database.insert("inspection_holds", {
+        "id": "hold-1", "room_id": "302", "status": "pending",
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+
+    automation_module.HotelAutomation().on_inspection_completed(
+        {"room": "302"}, 900
+    )
+
+    room = database.execute_one(
+        "SELECT inspection_hold FROM rooms WHERE id = ?", ("302",)
+    )
+    assert room["inspection_hold"] == 0
+
+
 def test_room_planner_excludes_rooms_reserved_by_other_bookings(monkeypatch):
     database = Database(":memory:")
     for room_id in ("101", "102"):
