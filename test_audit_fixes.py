@@ -367,6 +367,39 @@ def test_guest_request_event_is_stored_and_replied(monkeypatch):
     }
 
 
+def test_room_problem_repair_is_recovered_after_booking_sync(monkeypatch):
+    database = Database(":memory:")
+    database.insert("rooms", {
+        "id": "203", "floor": 2, "room_type": "double",
+        "occupancy_status": "occupied", "cleanliness_status": "clean",
+        "maintenance_status": "working",
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+    engine = automation_module.HotelAutomation()
+
+    engine.on_guest_message({
+        "booking_id": "B-REPAIR",
+        "message_id": "M-REPAIR",
+        "text": "The shower is broken.",
+    }, 600)
+    assert database.execute("SELECT * FROM repair_jobs") == []
+
+    database.insert("bookings", {
+        "id": "B-REPAIR", "guest_name": "Guest", "room_type": "double",
+        "status": "in_house", "assigned_room": "203",
+    })
+    engine.reconcile_message_repairs(600)
+
+    job = database.execute_one(
+        "SELECT room_id, source_message_id, status FROM repair_jobs"
+    )
+    assert dict(job) == {
+        "room_id": "203",
+        "source_message_id": "M-REPAIR",
+        "status": "pending",
+    }
+
+
 def test_message_topics_and_escalation_rules():
     engine = HotelAutomation()
     assert engine.message_topics("The power socket has a burning smell", True) == ["room_problem", "safety"]

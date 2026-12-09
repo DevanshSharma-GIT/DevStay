@@ -89,6 +89,7 @@ class HotelAutomation:
             self.handle_arrivals(hotel_time)
             self.handle_checkouts(hotel_time)
             self.handle_messages(hotel_time)
+            self.reconcile_message_repairs(hotel_time)
             self.dispatch_cleaning(hotel_time)
             self.dispatch_repairs(hotel_time)
             self.handle_inspection_holds(hotel_time)
@@ -181,6 +182,9 @@ class HotelAutomation:
                     "guest.request",
                     "guest.request.received",
                     "message.requested",
+                ) or (
+                    event_type
+                    and ("message" in event_type or event_type.startswith("guest.request"))
                 ):
                     self.on_guest_message(data, hotel_time)
                 elif event_type == "notice":
@@ -1096,32 +1100,60 @@ class HotelAutomation:
             "replied_at": None
         })
 
-        if any(word in lowered for word in (
+        self.queue_repair_for_message({
+            "message_id": message_id,
+            "booking_id": booking_id,
+            "text": message_text,
+            "message_type": "safety" if safety else ("refund" if refund else "normal"),
+        }, hotel_time)
+
+    def queue_repair_for_message(self, message, hotel_time):
+        """Create a deduplicated repair when a guest reports a room problem."""
+        message_text = message.get("text") or message.get("content") or ""
+        lowered = message_text.lower()
+        if not any(word in lowered for word in (
             "broken", "repair", "water", "air conditioning", "shower",
             "hot", "cold", "not working",
         )):
-            booking = db.execute_one(
-                "SELECT assigned_room, guest_name FROM bookings WHERE id = ?",
-                (booking_id,),
-            )
-            if booking and booking["assigned_room"]:
-                room_id = str(booking["assigned_room"])
-                db.update("rooms", {"maintenance_status": "broken"}, {"id": room_id})
-                existing_repair = db.execute_one("""
-                    SELECT id FROM repair_jobs
-                    WHERE room_id = ? AND status IN ('pending', 'in_progress')
-                """, (room_id,))
-                if not existing_repair:
-                    db.insert("repair_jobs", {
-                        "id": str(uuid.uuid4()),
-                        "room_id": room_id,
-                        "status": "pending",
-                        "priority": "urgent" if safety else "normal",
-                        "description": message_text,
-                        "requester_name": booking["guest_name"] or booking_id,
-                        "created_at": datetime.utcnow().isoformat(),
-                        "deadline": str(hotel_time + REPAIR_DEADLINE),
-                    })
+            return False
+
+        booking = db.execute_one(
+            "SELECT assigned_room, guest_name FROM bookings WHERE id = ?",
+            (message.get("booking_id"),),
+        )
+        if not booking or not booking["assigned_room"]:
+            return False
+
+        existing_repair = db.execute_one("""
+            SELECT id FROM repair_jobs
+            WHERE source_message_id = ?
+               OR (source_message_id IS NULL AND room_id = ? AND description = ?)
+        """, (message.get("message_id"), booking["assigned_room"], message_text))
+        if existing_repair:
+            return True
+
+        room_id = str(booking["assigned_room"])
+        db.update("rooms", {"maintenance_status": "broken"}, {"id": room_id})
+        db.insert("repair_jobs", {
+            "id": str(uuid.uuid4()),
+            "room_id": room_id,
+            "source_message_id": message.get("message_id"),
+            "status": "pending",
+            "priority": "urgent" if message.get("message_type") == "safety" else "normal",
+            "description": message_text,
+            "requester_name": booking["guest_name"] or message.get("booking_id"),
+            "created_at": datetime.utcnow().isoformat(),
+            "deadline": str(hotel_time + REPAIR_DEADLINE),
+        })
+        return True
+
+    def reconcile_message_repairs(self, hotel_time):
+        """Recover repairs when the message preceded its booking snapshot."""
+        for message in db.execute("""
+            SELECT message_id, booking_id, text, content, message_type
+            FROM guest_messages
+        """):
+            self.queue_repair_for_message(dict(message), hotel_time)
 
     def on_notice(self, data: Dict, hotel_time):
         """Handle notice event - inspector workflow, maintenance alerts, etc."""

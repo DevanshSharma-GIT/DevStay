@@ -235,6 +235,7 @@ class Database:
             },
             "repair_jobs": {
                 "requester_name": "TEXT",
+                "source_message_id": "TEXT",
             },
         }
         for table, columns in migrations.items():
