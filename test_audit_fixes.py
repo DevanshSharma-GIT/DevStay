@@ -11,6 +11,7 @@ from automation import (
     HotelAutomation,
 )
 import automation as automation_module
+import hotel_api as hotel_api_module
 from database import Database
 from hotel_api import HotelAPI
 
@@ -322,6 +323,24 @@ def test_api_accepts_all_successful_action_statuses():
 
     empty = Mock(status_code=204, content=b"")
     assert api._handle_response(empty, "clean") == {}
+
+
+def test_api_retries_transient_server_errors(monkeypatch):
+    api = HotelAPI()
+    responses = [Mock(), Mock()]
+    api.session.get = Mock(side_effect=responses)
+    attempts = []
+
+    def handle_response(response, endpoint, method):
+        attempts.append(response)
+        api.last_error_status = 503 if len(attempts) == 1 else None
+        return None if len(attempts) == 1 else {"ok": True}
+
+    monkeypatch.setattr(api, "_handle_response", handle_response)
+    monkeypatch.setattr(hotel_api_module.time, "sleep", lambda _: None)
+
+    assert api._make_request("GET", "rooms") == {"ok": True}
+    assert api.session.get.call_count == 2
 
 
 def test_assign_uses_live_api_booking_id_payload():

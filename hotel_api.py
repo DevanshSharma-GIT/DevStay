@@ -172,7 +172,27 @@ class HotelAPI:
                     raise ValueError(f"Unsupported method: {method}")
                 
                 result = self._handle_response(response, endpoint, method)
-                return result
+                if result is not None:
+                    return result
+                retryable = (
+                    self.last_error_status == 429
+                    or (
+                        self.last_error_status is not None
+                        and 500 <= self.last_error_status < 600
+                    )
+                )
+                if not retryable or attempt >= retries - 1:
+                    return None
+                wait_time = min(0.5 * (2 ** attempt), self.max_reconnect_delay)
+                logger.warning(
+                    "Retrying %s after HTTP %s in %.1fs (attempt %s/%s)",
+                    endpoint,
+                    self.last_error_status,
+                    wait_time,
+                    attempt + 1,
+                    retries,
+                )
+                time.sleep(wait_time)
             except requests.ConnectionError as e:
                 self.last_connection_error = str(e)
                 self.connection_attempts += 1

@@ -10,6 +10,25 @@ The API is the source of truth for live hotel state. SQLite stores event
 progress, action state, queues, deadlines, and dashboard history so the worker
 can recover after transient API failures or application restarts.
 
+## Practice score audit
+
+The Dec 9 practice run scored 60/100:
+
+- Rooms for guests: 10/30. Missed arrivals were associated with stale or
+  temporarily unavailable booking/room snapshots and arrivals that were not
+  durably retried.
+- Guest requests: 0/15. Floor requirements in booking comments were not
+  enforced; for example, a floor-3-or-higher request received floor 2.
+- Cleaning: 10/10. Cleaning dispatch and completion were successful.
+- Messages and repairs: 15.3/20. The workflow was partially successful, but
+  transient API failures could drop an action attempt.
+- Notices: 25/25. Notice parsing and inspection handling were successful.
+
+The allocation recovery now retries transient 5xx/429 API responses, refreshes
+rooms before giving up on an arrival, persists incomplete arrivals, and treats
+explicit floor comments as hard constraints. These paths require live-run
+verification in the next practice/final run.
+
 ## Technology stack
 
 - Python 3.13 target (the current development machine may use another Python
