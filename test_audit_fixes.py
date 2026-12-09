@@ -88,6 +88,28 @@ def test_completed_inspection_releases_room_hold(monkeypatch):
     assert room["inspection_hold"] == 0
 
 
+def test_dirty_vacant_rooms_recover_missing_cleaning_jobs(monkeypatch):
+    database = Database(":memory:")
+    database.insert("rooms", {
+        "id": "401", "floor": 4, "room_type": "single",
+        "occupancy_status": "vacant", "cleanliness_status": "dirty",
+        "maintenance_status": "working",
+    })
+    database.insert("rooms", {
+        "id": "402", "floor": 4, "room_type": "single",
+        "occupancy_status": "occupied", "cleanliness_status": "dirty",
+        "maintenance_status": "working",
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+
+    automation_module.HotelAutomation().handle_checkouts(720)
+
+    jobs = database.execute(
+        "SELECT room_id, status FROM cleaning_jobs ORDER BY room_id"
+    )
+    assert [(job["room_id"], job["status"]) for job in jobs] == [("401", "pending")]
+
+
 def test_room_planner_excludes_rooms_reserved_by_other_bookings(monkeypatch):
     database = Database(":memory:")
     for room_id in ("101", "102"):

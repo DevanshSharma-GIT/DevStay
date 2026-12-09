@@ -387,6 +387,34 @@ class HotelAutomation:
                 })
                 logger.info(f"Created cleaning job for room {room_id}")
 
+        # Recover jobs when the event stream or hourly booking report missed a
+        # checkout. A dirty vacant room is authoritative evidence that it needs
+        # cleaning; occupied or clean rooms must never create a job.
+        dirty_rooms = db.execute("""
+            SELECT r.id,
+                   CASE WHEN h.id IS NOT NULL THEN 'inspection' ELSE 'normal' END AS priority
+            FROM rooms r
+            LEFT JOIN inspection_holds h
+              ON h.room_id = r.id AND h.status = 'pending'
+            WHERE r.occupancy_status = 'vacant'
+              AND r.cleanliness_status = 'dirty'
+        """)
+        for room in dirty_rooms:
+            existing = db.execute_one("""
+                SELECT id FROM cleaning_jobs
+                WHERE room_id = ? AND status IN ('pending', 'in_progress')
+            """, (room["id"],))
+            if not existing:
+                db.insert("cleaning_jobs", {
+                    "id": str(uuid.uuid4()),
+                    "room_id": room["id"],
+                    "status": "pending",
+                    "priority": room["priority"],
+                    "created_at": datetime.utcnow().isoformat(),
+                    "deadline": str(hotel_time + CLEANING_DEADLINE),
+                })
+                logger.info("Recovered cleaning job for dirty vacant room %s", room["id"])
+
     def dispatch_cleaning(self, hotel_time):
         """Dispatch cleaning jobs to available cleaners and call API."""
         # Get available cleaners
