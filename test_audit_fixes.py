@@ -41,9 +41,11 @@ def test_new_hotel_day_clears_previous_run_state(monkeypatch):
     monkeypatch.setattr(automation_module, "db", database)
     monkeypatch.setattr(automation_module, "activity_log", None)
     engine = automation_module.HotelAutomation()
+    engine.last_event_id = 56
     engine.prepare_simulation_run(360, False)
     assert database.execute("SELECT * FROM rooms") == []
     assert database.execute_one("SELECT last_event_id FROM api_events_cursor")[0] == 0
+    assert engine.last_event_id == 0
 
 
 def test_time_rollback_clears_stale_inspection_holds(monkeypatch):

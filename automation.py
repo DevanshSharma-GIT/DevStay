@@ -114,6 +114,7 @@ class HotelAutomation:
         run_ended = finished and not was_finished
         if new_day or run_ended:
             self.clear_run_data()
+            self.last_event_id = 0
             logger.info(
                 "Cleared hotel-day state (%s)",
                 "new day" if new_day else "day finished",
