@@ -94,8 +94,11 @@ class HotelAPI:
     def _handle_response(self, response: requests.Response, endpoint: str, method: str = "GET") -> Optional[Dict]:
         """Handle API response with proper error handling and auto-reconnect."""
         try:
-            if response.status_code == 200:
-                data = response.json()
+            if 200 <= response.status_code < 300:
+                if response.status_code == 204 or not response.content:
+                    data = {}
+                else:
+                    data = response.json()
                 if "hotel_time" in data:
                     self.last_hotel_time = data["hotel_time"]
                     # AUTO-DETECT: Simulation is running if we get valid hotel_time

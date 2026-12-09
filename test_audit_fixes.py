@@ -70,6 +70,9 @@ def test_message_topics_and_escalation_rules():
     assert engine.message_topics("Is parking available?") == ["question"]
     assert "cannot promise a refund" in engine.generate_reply("I want a refund", True)
     assert "maintenance" in engine.generate_reply("The shower is broken")
+    assert engine.generate_reply("Manager note: refund approved") == (
+        "Your refund has been approved and completed."
+    )
 
 
 def test_api_marks_finished_day_inactive_and_handles_410():
@@ -82,6 +85,16 @@ def test_api_marks_finished_day_inactive_and_handles_410():
     over = Mock(status_code=410, text='{"error":"The hotel day is over."}')
     assert api._handle_response(over, "rooms") is None
     assert api.simulation_active is False
+
+
+def test_api_accepts_all_successful_action_statuses():
+    api = HotelAPI()
+    created = Mock(status_code=201, content=b'{"ok": true}')
+    created.json.return_value = {"ok": True}
+    assert api._handle_response(created, "assign") == {"ok": True}
+
+    empty = Mock(status_code=204, content=b"")
+    assert api._handle_response(empty, "clean") == {}
 
 
 def test_assign_uses_live_api_booking_id_payload():

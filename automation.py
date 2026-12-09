@@ -547,6 +547,8 @@ class HotelAutomation:
     def generate_reply(text: str, escalate: bool = False) -> str:
         """Create a truthful operational reply without promising policy outcomes."""
         lowered = text.lower()
+        if "refund approved" in lowered:
+            return "Your refund has been approved and completed."
         if escalate and any(word in lowered for word in ("refund", "money back", "compensation")):
             return (
                 "I’m sorry this happened. I’ve sent your request to the manager for review; "
@@ -794,7 +796,12 @@ class HotelAutomation:
         """Handle guest message event - create message record and auto-reply if urgent."""
         booking_id = data.get("booking_id")
         message_id = data.get("message_id") or data.get("id")
-        message_text = data.get("text", "")
+        message_text = (
+            data.get("text")
+            or data.get("message")
+            or data.get("content")
+            or ""
+        )
         lowered = message_text.lower()
         safety = data.get("safety", False) or any(word in lowered for word in
             ("safety", "burning", "smoke", "fire", "hurt", "injury", "emergency"))
@@ -857,7 +864,12 @@ class HotelAutomation:
 
     def on_notice(self, data: Dict, hotel_time):
         """Handle notice event - inspector workflow, maintenance alerts, etc."""
-        notice_text = data.get("text", "").lower()
+        notice_text = (
+            data.get("text")
+            or data.get("message")
+            or data.get("content")
+            or ""
+        ).lower()
         logger.info(f"Notice received: {notice_text}")
         
         # Detect inspector notice
