@@ -129,7 +129,9 @@ unassigned booking each cycle. Arrival and booking-created events also seed a
 complete local booking record when the hourly booking report has not exposed
 the booking yet, allowing assignment in the same cycle. If a suitable room is
 not found, the worker refreshes the room snapshot once and retries before
-leaving the booking waiting.
+leaving the booking waiting. Explicit floor requests in booking comments are
+treated as hard constraints, and arrivals that lack booking details are stored
+in a durable pending-arrival queue until the booking snapshot becomes available.
 
 ### Cleaning
 

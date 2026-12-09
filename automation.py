@@ -1,5 +1,6 @@
 """Hotel automation engine - main business logic."""
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 from database import db
@@ -80,6 +81,7 @@ class HotelAutomation:
 
             # Process events after snapshots so arrivals and notices resolve bookings.
             self.process_events(hotel_time)
+            self.resolve_pending_arrivals(hotel_time)
             self.reconcile_jobs_and_staff()
 
             # Automation logic
@@ -138,7 +140,7 @@ class HotelAutomation:
         for table in (
             "bookings", "rooms", "cleaning_jobs", "repair_jobs",
             "guest_messages", "inspection_holds", "staff_assignments",
-            "action_history", "activity_log",
+            "action_history", "activity_log", "pending_arrivals",
         ):
             db.execute(f"DELETE FROM {table}")
         db.update("api_events_cursor", {"last_event_id": 0}, {"id": 1})
@@ -249,6 +251,15 @@ class HotelAutomation:
                 and booking.get("status") not in ("checked_out", "completed", "cancelled")
             ):
                 incoming_room = current["assigned_room"]
+            if incoming_room and not self.room_meets_requirements(
+                incoming_room, booking
+            ):
+                logger.warning(
+                    "Ignoring unsuitable API room %s for booking %s; retrying allocation",
+                    incoming_room,
+                    booking_id,
+                )
+                incoming_room = None
             
             booking_data = {
                 "id": booking_id,
@@ -366,10 +377,47 @@ class HotelAutomation:
                 self.sync_rooms()
                 refreshed_rooms = True
                 assigned = self.assign_booking(booking["id"])
+            if assigned:
+                db.execute(
+                    "DELETE FROM pending_arrivals WHERE booking_id = ?",
+                    (booking["id"],),
+                )
             if not assigned:
                 logger.warning(
                     "Waiting booking %s still has no suitable assigned room",
                     booking["id"],
+                )
+
+    def resolve_pending_arrivals(self, hotel_time):
+        """Retry arrivals whose event preceded the booking snapshot."""
+        for pending in db.execute("SELECT * FROM pending_arrivals"):
+            booking = db.execute_one(
+                "SELECT id, status FROM bookings WHERE id = ?",
+                (pending["booking_id"],),
+            )
+            if not booking:
+                db.update(
+                    "pending_arrivals",
+                    {"last_attempt": datetime.utcnow().isoformat()},
+                    {"booking_id": pending["booking_id"]},
+                )
+                continue
+            if booking["status"] in ("checked_out", "completed", "cancelled"):
+                db.execute(
+                    "DELETE FROM pending_arrivals WHERE booking_id = ?",
+                    (pending["booking_id"],),
+                )
+                continue
+            if self.assign_booking(pending["booking_id"]):
+                db.execute(
+                    "DELETE FROM pending_arrivals WHERE booking_id = ?",
+                    (pending["booking_id"],),
+                )
+            else:
+                db.update(
+                    "pending_arrivals",
+                    {"last_attempt": datetime.utcnow().isoformat()},
+                    {"booking_id": pending["booking_id"]},
                 )
 
     def handle_checkouts(self, hotel_time):
@@ -726,6 +774,12 @@ class HotelAutomation:
         
         if accessibility or any(term in special_requests.lower() for term in ("step_free", "step-free", "accessible")):
             query += " AND floor = 1"
+        else:
+            min_floor, max_floor = self.requested_floor_bounds(special_requests)
+            if min_floor is not None:
+                query += f" AND floor >= {min_floor}"
+            if max_floor is not None:
+                query += f" AND floor <= {max_floor}"
 
         # Match room type (never downgrade)
         if room_type == "single":
@@ -741,6 +795,35 @@ class HotelAutomation:
         if result:
             return dict(result)
         return None
+
+    @staticmethod
+    def requested_floor_bounds(special_requests: str):
+        """Extract explicit minimum/maximum floor requirements from comments."""
+        text = (special_requests or "").lower()
+        floor = re.search(r"\bfloor\s*(\d+)", text)
+        if not floor:
+            return None, None
+        number = int(floor.group(1))
+        if re.search(r"\b(or higher|or above|and higher|and above|higher)\b", text):
+            return number, None
+        if re.search(r"\b(or lower|or below|and lower|and below|lower)\b", text):
+            return None, number
+        return number, number
+
+    def room_meets_requirements(self, room_id, booking) -> bool:
+        """Validate an API-provided room against the booking's hard requirements."""
+        room = db.execute_one("SELECT floor FROM rooms WHERE id = ?", (str(room_id),))
+        if not room:
+            return True
+        if booking["accessibility_required"] and room["floor"] != 1:
+            return False
+        min_floor, max_floor = self.requested_floor_bounds(
+            booking["special_requests"] or ""
+        )
+        return (
+            (min_floor is None or room["floor"] >= min_floor)
+            and (max_floor is None or room["floor"] <= max_floor)
+        )
 
     def on_booking_created(self, data: Dict, hotel_time):
         """Handle new booking event - try to assign room immediately."""
@@ -814,6 +897,11 @@ class HotelAutomation:
             self.sync_bookings()
             self.ensure_booking_from_event(data, hotel_time)
             if not self.assign_booking(booking_id):
+                db.insert("pending_arrivals", {
+                    "booking_id": booking_id,
+                    "received_at": datetime.utcnow().isoformat(),
+                    "last_attempt": datetime.utcnow().isoformat(),
+                })
                 logger.warning(
                     "Arrival %s has no assignment yet; will retry next cycle",
                     booking_id,

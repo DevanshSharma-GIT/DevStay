@@ -188,6 +188,23 @@ def test_room_planner_excludes_rooms_with_active_cleaning(monkeypatch):
     assert room["id"] == "102"
 
 
+def test_room_planner_honors_requested_floor_range(monkeypatch):
+    database = Database(":memory:")
+    for room_id, floor in (("201", 2), ("301", 3)):
+        database.insert("rooms", {
+            "id": room_id, "floor": floor, "room_type": "single",
+            "occupancy_status": "vacant", "cleanliness_status": "clean",
+            "maintenance_status": "working",
+        })
+    monkeypatch.setattr(automation_module, "db", database)
+
+    room = automation_module.HotelAutomation().find_suitable_room(
+        "single", False, "Street noise; floor 3 or higher."
+    )
+
+    assert room["id"] == "301"
+
+
 def test_booking_snapshot_does_not_erase_recent_assignment(monkeypatch):
     database = Database(":memory:")
     database.insert("bookings", {
@@ -237,6 +254,40 @@ def test_arrival_event_can_assign_before_booking_snapshot(monkeypatch):
     )
     assert booking["guest_name"] == "Bella Khan"
     assert booking["assigned_room"] == "101"
+
+
+def test_arrival_without_booking_snapshot_is_retried(monkeypatch):
+    database = Database(":memory:")
+    monkeypatch.setattr(automation_module, "db", database)
+    engine = automation_module.HotelAutomation()
+    monkeypatch.setattr(engine, "sync_bookings", lambda: None)
+
+    engine.on_guest_arrived({"booking_id": "B-PENDING"}, 851)
+
+    assert database.execute_one(
+        "SELECT booking_id FROM pending_arrivals WHERE booking_id = ?",
+        ("B-PENDING",),
+    )
+
+    database.insert("rooms", {
+        "id": "101", "floor": 1, "room_type": "single",
+        "occupancy_status": "vacant", "cleanliness_status": "clean",
+        "maintenance_status": "working", "inspection_hold": 0,
+    })
+    database.insert("bookings", {
+        "id": "B-PENDING", "guest_name": "Guest", "room_type": "single",
+        "status": "in_house",
+    })
+    monkeypatch.setattr(automation_module.api, "assign_room", lambda booking_id, room: {"ok": True})
+
+    engine.resolve_pending_arrivals(851)
+
+    assert database.execute_one(
+        "SELECT assigned_room FROM bookings WHERE id = ?", ("B-PENDING",)
+    )["assigned_room"] == "101"
+    assert database.execute(
+        "SELECT * FROM pending_arrivals WHERE booking_id = ?", ("B-PENDING",)
+    ) == []
 
 
 def test_message_topics_and_escalation_rules():

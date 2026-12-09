@@ -199,6 +199,14 @@ class Database:
                 )
             """)
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS pending_arrivals (
+                    booking_id TEXT PRIMARY KEY,
+                    received_at TEXT,
+                    last_attempt TEXT
+                )
+            """)
+
             conn.commit()
             self._migrate_columns(cursor)
 
