@@ -46,6 +46,23 @@ def test_new_hotel_day_clears_previous_run_state(monkeypatch):
     assert database.execute_one("SELECT last_event_id FROM api_events_cursor")[0] == 0
 
 
+def test_room_planner_excludes_rooms_reserved_by_other_bookings(monkeypatch):
+    database = Database(":memory:")
+    for room_id in ("101", "102"):
+        database.insert("rooms", {
+            "id": room_id, "floor": 1, "room_type": "single",
+            "occupancy_status": "vacant", "cleanliness_status": "clean",
+            "maintenance_status": "working",
+        })
+    database.insert("bookings", {
+        "id": "B1", "room_type": "single", "status": "confirmed",
+        "assigned_room": "101",
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+    room = automation_module.HotelAutomation().find_suitable_room("single", False)
+    assert room["id"] == "102"
+
+
 def test_message_topics_and_escalation_rules():
     engine = HotelAutomation()
     assert engine.message_topics("The power socket has a burning smell", True) == ["room_problem", "safety"]

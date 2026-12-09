@@ -315,6 +315,7 @@ class HotelAutomation:
             SELECT * FROM bookings 
             WHERE status NOT IN ('checked_out', 'completed', 'cancelled')
               AND assigned_room IS NULL
+            ORDER BY created_at ASC, id ASC
         """)
 
         for booking in bookings:
@@ -620,7 +621,18 @@ class HotelAutomation:
 
     def find_suitable_room(self, room_type: str, accessibility: bool, special_requests: str = "") -> Optional[Dict]:
         """Find a suitable vacant room matching requirements."""
-        query = "SELECT * FROM rooms WHERE occupancy_status = 'vacant' AND cleanliness_status = 'clean' AND maintenance_status = 'working' AND inspection_hold = 0"
+        query = """
+            SELECT * FROM rooms
+            WHERE occupancy_status = 'vacant'
+              AND cleanliness_status = 'clean'
+              AND maintenance_status = 'working'
+              AND inspection_hold = 0
+              AND id NOT IN (
+                  SELECT assigned_room FROM bookings
+                  WHERE assigned_room IS NOT NULL
+                    AND status NOT IN ('checked_out', 'completed', 'cancelled')
+              )
+        """
         
         if accessibility or any(term in special_requests.lower() for term in ("step_free", "step-free", "accessible")):
             query += " AND floor = 1"
