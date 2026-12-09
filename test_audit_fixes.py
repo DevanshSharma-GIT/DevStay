@@ -147,6 +147,24 @@ def test_room_planner_excludes_rooms_reserved_by_other_bookings(monkeypatch):
     assert room["id"] == "102"
 
 
+def test_room_planner_excludes_rooms_with_active_cleaning(monkeypatch):
+    database = Database(":memory:")
+    for room_id in ("101", "102"):
+        database.insert("rooms", {
+            "id": room_id, "floor": 1, "room_type": "single",
+            "occupancy_status": "vacant", "cleanliness_status": "clean",
+            "maintenance_status": "working",
+        })
+    database.insert("cleaning_jobs", {
+        "id": "clean-1", "room_id": "101", "status": "in_progress",
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+
+    room = automation_module.HotelAutomation().find_suitable_room("single", False)
+
+    assert room["id"] == "102"
+
+
 def test_booking_snapshot_does_not_erase_recent_assignment(monkeypatch):
     database = Database(":memory:")
     database.insert("bookings", {

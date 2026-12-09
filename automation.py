@@ -447,6 +447,11 @@ class HotelAutomation:
                   AND room_id NOT IN (
                       SELECT id FROM rooms WHERE occupancy_status = 'occupied'
                   )
+                  AND room_id NOT IN (
+                      SELECT assigned_room FROM bookings
+                      WHERE assigned_room IS NOT NULL
+                        AND status NOT IN ('checked_out', 'completed', 'cancelled')
+                  )
                   AND room_id IN (
                       SELECT id FROM rooms WHERE cleanliness_status = 'dirty'
                   )
@@ -464,6 +469,24 @@ class HotelAutomation:
 
             room_id = job["room_id"]
             logger.info(f"Found cleaning job {job['id']} for room {room_id}")
+
+            # The room snapshot can be stale after a guest is assigned. Never
+            # send a cleaner when an active booking now owns this room.
+            active_booking = db.execute_one("""
+                SELECT id FROM bookings
+                WHERE assigned_room = ?
+                  AND status NOT IN ('checked_out', 'completed', 'cancelled')
+                LIMIT 1
+            """, (room_id,))
+            current_room = db.execute_one(
+                "SELECT occupancy_status FROM rooms WHERE id = ?", (room_id,)
+            )
+            if active_booking or not current_room or current_room["occupancy_status"] != "vacant":
+                logger.info(
+                    "Deferring cleaning job %s for occupied/assigned room %s",
+                    job["id"], room_id,
+                )
+                break
             
             # Call API to send cleaner
             api_result = api.mark_room_clean(room_id)
@@ -682,6 +705,10 @@ class HotelAutomation:
               AND cleanliness_status = 'clean'
               AND maintenance_status = 'working'
               AND inspection_hold = 0
+              AND id NOT IN (
+                  SELECT room_id FROM cleaning_jobs
+                  WHERE status IN ('pending', 'in_progress')
+              )
               AND id NOT IN (
                   SELECT assigned_room FROM bookings
                   WHERE assigned_room IS NOT NULL
