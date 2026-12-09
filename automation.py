@@ -76,8 +76,8 @@ class HotelAutomation:
             self.prepare_simulation_run(hotel_time, bool(status.get("finished", False)))
 
             # Sync rooms and bookings
-            self.sync_rooms()
-            self.sync_bookings()
+            if not self.sync_rooms() or not self.sync_bookings():
+                return False
 
             # Process events after snapshots so arrivals and notices resolve bookings.
             self.process_events(hotel_time)
@@ -201,8 +201,10 @@ class HotelAutomation:
     def sync_rooms(self):
         """Sync room states from API."""
         rooms = api.get_rooms()
+        if rooms is None:
+            return False
         if not rooms:
-            return
+            return True
 
         for room in rooms:
             room_id = room.get("room")  # API uses "room" not "id"
@@ -232,12 +234,15 @@ class HotelAutomation:
                 db.update("rooms", room_data, {"id": room_id})
             else:
                 db.insert("rooms", room_data)
+        return True
 
     def sync_bookings(self):
         """Sync bookings from API."""
         bookings = api.get_bookings()
+        if bookings is None:
+            return False
         if not bookings:
-            return
+            return True
 
         for booking in bookings:
             booking_id = booking.get("booking_id")
@@ -287,6 +292,7 @@ class HotelAutomation:
                 db.update("bookings", booking_data, {"id": booking_id})
             else:
                 db.insert("bookings", booking_data)
+        return True
 
     def reconcile_jobs_and_staff(self):
         """Use the live room state to close completed work and free staff."""
@@ -347,7 +353,14 @@ class HotelAutomation:
             SELECT * FROM bookings 
             WHERE status NOT IN ('checked_out', 'completed', 'cancelled')
               AND assigned_room IS NULL
-            ORDER BY created_at ASC, id ASC
+            ORDER BY
+                CASE
+                    WHEN status IN ('in_house', 'arrived', 'waiting') THEN 0
+                    ELSE 1
+                END,
+                COALESCE(arrival_time, created_at) ASC,
+                created_at ASC,
+                id ASC
         """)
 
         for booking in bookings:
@@ -370,6 +383,14 @@ class HotelAutomation:
             SELECT * FROM bookings 
             WHERE status NOT IN ('checked_out', 'completed', 'cancelled')
               AND assigned_room IS NULL
+            ORDER BY
+                CASE
+                    WHEN status IN ('in_house', 'arrived', 'waiting') THEN 0
+                    ELSE 1
+                END,
+                COALESCE(arrival_time, created_at) ASC,
+                created_at ASC,
+                id ASC
         """)
         refreshed_rooms = False
 

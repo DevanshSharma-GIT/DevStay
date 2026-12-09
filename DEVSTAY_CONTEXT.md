@@ -77,7 +77,10 @@ The worker runs approximately every five seconds. Each cycle:
 3. Gets `/rooms` and `/bookings`.
 4. Pages through `/events?after=...` and persists the numeric cursor.
 5. Reconciles jobs and staff against current room state.
-6. Pre-allocates rooms and retries active unassigned arrivals.
+6. Prioritizes in-house/arrived/waiting bookings first, then pre-allocates
+future bookings in arrival/creation order, and retries active unassigned
+arrivals. A cycle aborts before actions when a room or booking snapshot is
+unavailable, preventing decisions from partial API state.
 7. Queues checkout and dirty-room cleaning.
 8. Replies to messages and creates repair jobs.
 9. Dispatches cleaners and the repair technician.
