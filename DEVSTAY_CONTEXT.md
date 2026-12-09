@@ -168,9 +168,10 @@ release the cleaner and mark the job complete.
 
 Every message or supported guest-request event is persisted and replied to
 once. Safety and refund requests are escalated; ordinary messages are not.
-Room-problem messages create a deduplicated repair job. One technician
-receives urgent/deadline-first work, and completion events release the
-technician.
+Room-problem messages create a deduplicated repair job, even if the booking
+snapshot arrives later. Supported guest-request event variants are replied to
+with the same deadline and escalation rules. One technician receives
+urgent/deadline-first work, and completion events release the technician.
 
 ### Inspector notices
 
