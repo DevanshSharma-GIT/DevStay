@@ -12,7 +12,8 @@ function renderDashboard(snapshot) {
     messages, inspections, activity } = snapshot;
   const occupied = rooms.filter((room) => room.occupancy_status === "occupied").length;
   const clean = rooms.filter((room) => room.cleanliness_status === "clean").length;
-  const workingCleaners = new Set(cleaning.filter((job) => job.status === "in_progress")
+  const activeCleaning = cleaning.filter((job) => job.status === "in_progress");
+  const workingCleaners = new Set(activeCleaning
     .map((job) => job.assigned_to).filter(Boolean)).size;
   const workingTech = repairs.filter((job) => job.status === "in_progress").length;
 
@@ -26,6 +27,7 @@ function renderDashboard(snapshot) {
   document.querySelector("#clean").textContent = clean;
   document.querySelector("#dirty").textContent = rooms.length - clean;
   document.querySelector("#cleaning-count").textContent = cleaning.filter((job) => job.status === "pending").length;
+  document.querySelector("#cleaning-active").textContent = activeCleaning.length;
   document.querySelector("#repair-count").textContent = repairs.filter((job) => job.status === "pending").length;
   document.querySelector("#hold-count").textContent = inspections.filter((hold) => hold.status === "pending").length;
   document.querySelector("#last-sync").textContent = new Date().toLocaleTimeString();
@@ -46,6 +48,10 @@ function renderDashboard(snapshot) {
         <div class="room-title"><strong>Room ${esc(room.id)}</strong><span>${esc(room.room_type)}</span></div>
         <div class="room-meta">${esc(room.occupancy_status)} · ${esc(room.cleanliness_status)} · ${esc(room.maintenance_status)}</div>
         <div class="muted">Guest: ${esc(room.current_guest_id || "none")}</div>
+          ${room.cleaning_status === "in_progress"
+            ? '<span class="room-work cleaning-work">Cleaning in progress · Cleaner ' + esc(room.cleaner_assigned) + '</span>'
+            : room.cleaning_status === "pending"
+              ? '<span class="room-work pending-work">Cleaning queued</span>' : ""}
         ${room.inspection_hold ? '<span class="tag warning">inspection hold</span>' : ""}
       </div>`).join("")}</div>`).join("");
   document.querySelector("#rooms").innerHTML = floors;
@@ -55,8 +61,9 @@ function renderDashboard(snapshot) {
       <small>Arrival ${esc(booking.arrival_time)} · Room ${esc(booking.assigned_room)} · ${esc(booking.room_type)}${booking.accessibility_required ? " · step-free" : ""}</small>
       <small>${esc(booking.special_requests || "No comment")}</small></div>`);
   document.querySelector("#cleaning").innerHTML = renderList(cleaning, (job) => `
-    <div class="record"><strong>Room ${esc(job.room_id)}</strong><span class="${statusClass(job.status)}">${esc(job.status)}</span>
-      <small>Cleaner ${esc(job.assigned_to)} · deadline ${esc(job.deadline)}</small></div>`);
+    <div class="record ${job.status === "in_progress" ? "record-active" : ""}">
+      <strong>Room ${esc(job.room_id)}</strong><span class="${statusClass(job.status)}">${job.status === "in_progress" ? "CLEANING NOW" : esc(job.status)}</span>
+      <small>Cleaner ${esc(job.assigned_to || "waiting for availability")} · deadline ${esc(job.deadline)}</small></div>`);
   document.querySelector("#repairs").innerHTML = renderList(repairs, (job) => `
     <div class="record"><strong>Room ${esc(job.room_id)}</strong><span class="${statusClass(job.status)}">${esc(job.status)}</span>
       <small>Technician ${esc(job.assigned_to)} · ${esc(job.description)} · deadline ${esc(job.deadline)}</small></div>`);

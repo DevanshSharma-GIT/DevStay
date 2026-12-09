@@ -26,6 +26,7 @@
       <article class="status-card"><span>Clean</span><strong id="clean">—</strong></article>
       <article class="status-card"><span>Dirty</span><strong id="dirty">—</strong></article>
       <article class="status-card"><span>Cleaning queue</span><strong id="cleaning-count">—</strong></article>
+      <article class="status-card"><span>Cleaning now</span><strong id="cleaning-active">—</strong></article>
       <article class="status-card"><span>Repair queue</span><strong id="repair-count">—</strong></article>
       <article class="status-card"><span>Inspection holds</span><strong id="hold-count">—</strong></article>
       <article class="status-card"><span>Last sync</span><strong id="last-sync">—</strong></article>
@@ -34,6 +35,12 @@
     <section class="section panel">
       <div class="section-heading"><h2>System health</h2><span id="health">Waiting for live data</span></div>
       <p id="connection-info" class="muted">No live snapshot yet.</p>
+      <div class="legend">
+        <span><i class="legend-dot clean"></i>Ready</span>
+        <span><i class="legend-dot dirty"></i>Dirty</span>
+        <span><i class="legend-dot cleaning"></i>Cleaning in progress</span>
+        <span><i class="legend-dot occupied"></i>Occupied</span>
+      </div>
     </section>
 
     <section class="section panel">

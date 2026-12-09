@@ -280,6 +280,18 @@ def get_dashboard():
         def rows(query):
             return [dict(row) for row in db.execute(query)]
 
+        rooms = rows("SELECT * FROM rooms ORDER BY floor, id")
+        cleaning_jobs = rows("SELECT * FROM cleaning_jobs ORDER BY deadline, created_at")
+        active_cleaning = {
+            job["room_id"]: job for job in cleaning_jobs
+            if job["status"] in ("pending", "in_progress")
+        }
+        for room in rooms:
+            job = active_cleaning.get(room["id"])
+            room["cleaning_status"] = job["status"] if job else None
+            room["cleaning_job_id"] = job["id"] if job else None
+            room["cleaner_assigned"] = job["assigned_to"] if job else None
+
         return jsonify({
             "status": {
                 "hotel_time": status.get("hotel_time"),
@@ -289,9 +301,9 @@ def get_dashboard():
                 "data_stale": not api.simulation_active,
                 "connection": api.get_connection_status(),
             },
-            "rooms": rows("SELECT * FROM rooms ORDER BY floor, id"),
+            "rooms": rooms,
             "bookings": rows("SELECT * FROM bookings ORDER BY COALESCE(arrival_time, created_at) DESC"),
-            "cleaning_jobs": rows("SELECT * FROM cleaning_jobs ORDER BY deadline, created_at"),
+            "cleaning_jobs": cleaning_jobs,
             "repair_jobs": rows("SELECT * FROM repair_jobs ORDER BY deadline, created_at"),
             "messages": rows("SELECT * FROM guest_messages ORDER BY COALESCE(received_at, created_at) DESC"),
             "inspections": rows("SELECT * FROM inspection_holds ORDER BY created_at DESC"),
