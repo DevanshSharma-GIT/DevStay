@@ -112,6 +112,24 @@ def test_dirty_vacant_rooms_recover_missing_cleaning_jobs(monkeypatch):
     assert [(job["room_id"], job["status"]) for job in jobs] == [("401", "pending")]
 
 
+def test_arrival_retry_reassigns_active_unassigned_bookings(monkeypatch):
+    database = Database(":memory:")
+    database.insert("bookings", {
+        "id": "B1", "room_type": "single", "status": "in_house",
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+    engine = automation_module.HotelAutomation()
+    attempts = []
+    monkeypatch.setattr(
+        engine, "assign_booking",
+        lambda booking_id: attempts.append(booking_id) or True,
+    )
+
+    engine.handle_arrivals(720)
+
+    assert attempts == ["B1"]
+
+
 def test_room_planner_excludes_rooms_reserved_by_other_bookings(monkeypatch):
     database = Database(":memory:")
     for room_id in ("101", "102"):

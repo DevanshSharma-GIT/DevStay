@@ -351,13 +351,18 @@ class HotelAutomation:
         """Handle guest arrivals."""
         bookings = db.execute("""
             SELECT * FROM bookings 
-            WHERE status = 'confirmed' AND assigned_room IS NOT NULL
+            WHERE status NOT IN ('checked_out', 'completed', 'cancelled')
+              AND assigned_room IS NULL
         """)
 
         for booking in bookings:
-            # Assuming check-in time matches arrival
-            # In real scenario, track waiting time and arrival expiry
-            pass
+            # Retry every cycle so a booking that appeared after its arrival
+            # event is assigned as soon as the API exposes its details.
+            if not self.assign_booking(booking["id"]):
+                logger.warning(
+                    "Waiting booking %s still has no suitable assigned room",
+                    booking["id"],
+                )
 
     def handle_checkouts(self, hotel_time):
         """Handle guest checkouts and queue cleaning."""
@@ -726,12 +731,21 @@ class HotelAutomation:
         if room_id:
             db.update("rooms", {"occupancy_status": "occupied", "current_guest_id": booking_id}, {"id": room_id})
         else:
-            self.assign_booking(booking_id)
+            # Arrival events can precede the hourly booking snapshot. Refresh
+            # immediately, then keep the normal per-cycle retry path active.
+            self.sync_bookings()
+            if not self.assign_booking(booking_id):
+                logger.warning(
+                    "Arrival %s has no assignment yet; will retry next cycle",
+                    booking_id,
+                )
 
     def assign_booking(self, booking_id: str):
         """Assign one arrived/unassigned booking using current room state."""
         booking = db.execute_one("SELECT * FROM bookings WHERE id = ?", (booking_id,))
         if not booking or booking["assigned_room"]:
+            if not booking:
+                logger.warning("Cannot assign %s: booking details are not in the API snapshot", booking_id)
             return False
         room = self.find_suitable_room(
             booking["room_type"],
