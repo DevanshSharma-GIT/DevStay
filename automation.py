@@ -818,10 +818,16 @@ class HotelAutomation:
         room = db.execute_one("SELECT floor FROM rooms WHERE id = ?", (str(room_id),))
         if not room:
             return True
-        if booking["accessibility_required"] and room["floor"] != 1:
+        if hasattr(booking, "keys"):
+            accessibility = booking["accessibility_required"] if "accessibility_required" in booking.keys() else booking["step_free"]
+            special_requests = booking["special_requests"] if "special_requests" in booking.keys() else booking.get("comment", "")
+        else:
+            accessibility = booking.get("accessibility_required", booking.get("step_free", False))
+            special_requests = booking.get("special_requests", booking.get("comment", ""))
+        if accessibility and room["floor"] != 1:
             return False
         min_floor, max_floor = self.requested_floor_bounds(
-            booking["special_requests"] or ""
+            special_requests or ""
         )
         return (
             (min_floor is None or room["floor"] >= min_floor)

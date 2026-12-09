@@ -236,6 +236,24 @@ def test_room_planner_honors_requested_floor_range(monkeypatch):
     assert room["id"] == "301"
 
 
+def test_api_booking_validation_accepts_raw_booking_shape(monkeypatch):
+    database = Database(":memory:")
+    database.insert("rooms", {
+        "id": "201", "floor": 2, "room_type": "single",
+        "occupancy_status": "vacant", "cleanliness_status": "clean",
+        "maintenance_status": "working",
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+
+    assert automation_module.HotelAutomation().room_meets_requirements(
+        "201",
+        {
+            "step_free": False,
+            "comment": "Quiet room, floor 2 or higher.",
+        },
+    )
+
+
 def test_booking_snapshot_does_not_erase_recent_assignment(monkeypatch):
     database = Database(":memory:")
     database.insert("bookings", {
