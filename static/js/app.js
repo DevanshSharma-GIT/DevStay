@@ -10,6 +10,9 @@ function renderList(items, render, empty = "No live records.") {
 function renderDashboard(snapshot) {
   const { status, rooms, bookings, cleaning_jobs: cleaning, repair_jobs: repairs,
     messages, inspections, activity } = snapshot;
+  const waiting = snapshot.waiting_bookings || bookings.filter((booking) =>
+    !booking.assigned_room &&
+    !["checked_out", "completed", "cancelled"].includes(booking.status));
   const occupied = rooms.filter((room) => room.occupancy_status === "occupied").length;
   const clean = rooms.filter((room) => room.cleanliness_status === "clean").length;
   const activeCleaning = cleaning.filter((job) => job.status === "in_progress");
@@ -30,6 +33,7 @@ function renderDashboard(snapshot) {
   document.querySelector("#cleaning-active").textContent = activeCleaning.length;
   document.querySelector("#repair-count").textContent = repairs.filter((job) => job.status === "pending").length;
   document.querySelector("#hold-count").textContent = inspections.filter((hold) => hold.status === "pending").length;
+  document.querySelector("#waiting-count").textContent = waiting.length;
   document.querySelector("#last-sync").textContent = new Date().toLocaleTimeString();
   document.querySelector("#health").textContent = status.data_stale
     ? "Live day finished; cached records shown"
@@ -38,6 +42,8 @@ function renderDashboard(snapshot) {
     `Last API success: ${status.connection.last_successful || "unknown"} · ` +
     `Last error: ${status.connection.last_error_message || "none"}`;
   document.querySelector("#booking-count").textContent = `${bookings.length} records`;
+  document.querySelector("#waiting-summary").textContent =
+    waiting.length ? `${waiting.length} need assignment` : "No active guest is waiting";
   document.querySelector("#message-count").textContent = `${messages.filter((m) => m.status === "pending").length} pending`;
   document.querySelector("#cleaner-status").textContent = `Cleaners working: ${workingCleaners}/2`;
   document.querySelector("#technician-status").textContent = `Technician working: ${workingTech}/1`;
@@ -60,6 +66,13 @@ function renderDashboard(snapshot) {
     <div class="record"><strong>${esc(booking.guest_name)}</strong><span>${esc(booking.status)}</span>
       <small>Arrival ${esc(booking.arrival_time)} · Room ${esc(booking.assigned_room)} · ${esc(booking.room_type)}${booking.accessibility_required ? " · step-free" : ""}</small>
       <small>${esc(booking.special_requests || "No comment")}</small></div>`);
+  document.querySelector("#waiting").innerHTML = renderList(waiting, (booking) => `
+    <div class="record record-warning">
+      <strong>${esc(booking.guest_name || booking.id)}</strong>
+      <span class="state-warning">WAITING FOR ROOM</span>
+      <small>Booking ${esc(booking.id)} · ${esc(booking.room_type)} · arrival ${esc(booking.arrival_time || "received")}</small>
+      <small>${esc(booking.special_requests || "No special request")}${booking.accessibility_required ? " · step-free" : ""}</small>
+    </div>`, "No active guests are waiting for room assignment.");
   document.querySelector("#cleaning").innerHTML = renderList(cleaning, (job) => `
     <div class="record ${job.status === "in_progress" ? "record-active" : ""}">
       <strong>Room ${esc(job.room_id)}</strong><span class="${statusClass(job.status)}">${job.status === "in_progress" ? "CLEANING NOW" : esc(job.status)}</span>

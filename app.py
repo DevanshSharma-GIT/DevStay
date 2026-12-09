@@ -291,6 +291,14 @@ def get_dashboard():
             room["cleaning_status"] = job["status"] if job else None
             room["cleaning_job_id"] = job["id"] if job else None
             room["cleaner_assigned"] = job["assigned_to"] if job else None
+        bookings = rows(
+            "SELECT * FROM bookings ORDER BY COALESCE(arrival_time, created_at) DESC"
+        )
+        waiting_bookings = [
+            booking for booking in bookings
+            if booking["assigned_room"] is None
+            and booking["status"] not in ("checked_out", "completed", "cancelled")
+        ]
 
         return jsonify({
             "status": {
@@ -302,7 +310,8 @@ def get_dashboard():
                 "connection": api.get_connection_status(),
             },
             "rooms": rooms,
-            "bookings": rows("SELECT * FROM bookings ORDER BY COALESCE(arrival_time, created_at) DESC"),
+            "bookings": bookings,
+            "waiting_bookings": waiting_bookings,
             "cleaning_jobs": cleaning_jobs,
             "repair_jobs": rows("SELECT * FROM repair_jobs ORDER BY deadline, created_at"),
             "messages": rows("SELECT * FROM guest_messages ORDER BY COALESCE(received_at, created_at) DESC"),

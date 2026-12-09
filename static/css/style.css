@@ -199,6 +199,16 @@ body {
     padding-left: 0.65rem;
 }
 
+.record-warning {
+    border-left: 3px solid var(--danger-color);
+    padding-left: 0.65rem;
+}
+
+.state-warning {
+    color: var(--danger-color);
+    font-weight: 700;
+}
+
 .container {
     display: flex;
     flex-direction: column;
