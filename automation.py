@@ -403,6 +403,7 @@ class HotelAutomation:
                   )
                 ORDER BY 
                     CASE WHEN priority = 'inspection' THEN 0 ELSE 1 END,
+                    CAST(deadline AS INTEGER) ASC,
                     created_at ASC,
                     id ASC
                 LIMIT 1
@@ -875,6 +876,10 @@ class HotelAutomation:
         inspection_deadline = None
         if time_match:
             inspection_deadline = f"{time_match.group(1)}:{time_match.group(2)}"
+        deadline_value = (
+            convert_hotel_time_to_minutes(inspection_deadline)
+            if inspection_deadline else hotel_time
+        )
         
         logger.info(f"Inspector rooms: {rooms_to_inspect}, deadline: {inspection_deadline}")
         
@@ -891,7 +896,7 @@ class HotelAutomation:
                     "status": "pending",
                     "priority": "inspection",
                     "created_at": datetime.utcnow().isoformat(),
-                    "deadline": inspection_deadline or "17:02",
+                    "deadline": str(deadline_value),
                 })
                 logger.info(f"Created inspection cleaning job for room {room_id}")
             existing_hold = db.execute_one("""
@@ -903,7 +908,7 @@ class HotelAutomation:
                     "id": str(uuid.uuid4()),
                     "room_id": room_id,
                     "status": "pending",
-                    "deadline": inspection_deadline or "17:02",
+                    "deadline": str(deadline_value),
                     "created_at": datetime.utcnow().isoformat(),
                 })
                 logger.info(f"Created inspection hold for room {room_id}")
@@ -970,7 +975,7 @@ class HotelAutomation:
                     "status": "pending",
                     "priority": "inspection",
                     "created_at": datetime.utcnow().isoformat(),
-                    "deadline": hold["deadline"] if hold else "17:02",
+                    "deadline": hold["deadline"] if hold else "0",
                 })
                 logger.info("Queued inspection cleaning for room %s", room_id)
 
