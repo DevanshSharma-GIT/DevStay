@@ -1,0 +1,192 @@
+# DevStay Project Context
+
+## Purpose
+
+DevStay is a Flask and SQLite hotel-operations service. It connects to the live
+Azzurro Hotels assessment API, keeps a durable local operational state, and
+runs one background automation worker independently of browser traffic.
+
+The API is the source of truth for live hotel state. SQLite stores event
+progress, action state, queues, deadlines, and dashboard history so the worker
+can recover after transient API failures or application restarts.
+
+## Technology stack
+
+- Python 3.13 target (the current development machine may use another Python
+  interpreter for local verification)
+- Flask web server
+- SQLite with thread-local connections and a database lock
+- Requests HTTP client
+- python-dotenv for local configuration
+- HTML, CSS, and vanilla JavaScript dashboard
+- pytest for unit and integration-style tests
+
+## Runtime architecture
+
+```text
+                 +----------------------+
+                 |  Azzurro Hotel API   |
+                 |  GET snapshots/events|
+                 |  POST actions        |
+                 +----------+-----------+
+                            ^
+                            | rate-limited HTTP
+                            v
++-------------+     +------+-------+      +------------------+
+| Flask app   |---->| Hotel API    |----->| SQLite database  |
+| dashboard   |     | client       |      | durable state   |
++------+------+     +------+-------+      +--------+---------+
+       |                   ^                        ^
+       | polling           |                        |
+       v                   |                        |
++------+-------------------+------------------------+------+
+|             HotelAutomation background worker             |
+| snapshots -> events -> reconciliation -> actions -> logs |
++----------------------------------------------------------+
+```
+
+### Application startup
+
+`app.py` loads `.env`, creates the Flask app, and starts one daemon worker when
+the application process starts. The request hook is a recovery guard for
+development-server reloads; the worker does not depend on a browser request.
+
+The worker runs approximately every five seconds. Each cycle:
+
+1. Gets `/status` and reads API `hotel_time`.
+2. Detects a fresh or finished hotel day and clears old operational state.
+3. Gets `/rooms` and `/bookings`.
+4. Pages through `/events?after=...` and persists the numeric cursor.
+5. Reconciles jobs and staff against current room state.
+6. Pre-allocates rooms and retries active unassigned arrivals.
+7. Queues checkout and dirty-room cleaning.
+8. Replies to messages and creates repair jobs.
+9. Dispatches cleaners and the repair technician.
+10. Processes inspection holds and deadline checks.
+
+## Source files
+
+### Runtime
+
+- `app.py` - Flask routes, dashboard API, and worker lifecycle.
+- `automation.py` - hotel rules, event handlers, room planning, queues,
+  inspection relocation, messages, repairs, and dispatch.
+- `hotel_api.py` - authenticated HTTP client, rate limiter, retries, response
+  handling, and API activity logging.
+- `database.py` - SQLite schema, migrations, thread-safe queries, and
+  persistence.
+- `activity_log.py` - durable API/action activity log used by the dashboard.
+- `templates/dashboard.html` - single-page dashboard markup.
+- `static/css/style.css` - dashboard styling.
+- `static/js/app.js` - polling and rendering without page refresh.
+
+### Tests and verification
+
+- `test_audit_fixes.py` - regression tests for recent live-path bugs.
+- `test_devstay.py` - database, API client, automation, and Flask tests.
+- `test_endpoints.py` - manual localhost endpoint smoke script.
+- `test_live_api.py` - optional live API probe using `.env`.
+- `verify.py` - environment, schema, API, Flask, and test verification.
+
+### Operational utilities
+
+- `check_status.py` - readable localhost status/activity report.
+- `monitor.py` - SQLite state monitor.
+- `monitor_live.py` - live dashboard/API monitor.
+- `monitor_1hour_test.py` - longer live-run monitor.
+- `cleanup_and_restart.py` - explicit local cleanup and restart helper.
+- `QUICK_COMMANDS.sh` - command reference for the utilities.
+
+## Database state
+
+Important tables:
+
+- `rooms` - current room floor, type, occupancy, cleanliness, maintenance,
+  and inspection hold.
+- `bookings` - booking requirements, status, and assigned room.
+- `cleaning_jobs` - pending/in-progress/completed cleaning work and deadlines.
+- `repair_jobs` - repair queue, priority, technician assignment, and deadline.
+- `guest_messages` - original message, escalation, topics, reply, and API result.
+- `inspection_holds` - rooms held after an explicit inspector notice.
+- `staff_assignments` - cleaner/technician occupancy and completion.
+- `api_events_cursor` - durable numeric event pagination cursor.
+- `action_history` and `activity_log` - deduplication/audit data.
+- `run_state` - current hotel time and finished state for fresh-day detection.
+
+When API hotel time moves backward, or a run finishes, operational tables and
+the event cursor are cleared. The in-memory cursor is reset at the same time so
+the next hotel day starts at event cursor zero.
+
+## Business workflows
+
+### Room allocation
+
+The planner only selects vacant, clean, working, non-held rooms. A larger room
+is allowed, a smaller room is not, and `step_free` guests are restricted to
+floor one. Active bookings already holding a room are excluded from selection.
+Assignments are attempted for new bookings and retried for every active
+unassigned booking each cycle. An arrival refreshes bookings immediately when
+the hourly booking report has not exposed the booking yet.
+
+### Cleaning
+
+Checkout events and reconciliation of dirty vacant rooms create one cleaning
+job. Two cleaners are dispatched FIFO with inspection priority and deadline
+ordering. Occupied rooms are never sent to `/clean`. Completion events release
+the cleaner and mark the job complete.
+
+### Repairs and messages
+
+Every message is persisted and replied to once. Safety and refund requests are
+escalated; ordinary messages are not. Room-problem messages create a
+deduplicated repair job. One technician receives urgent/deadline-first work,
+and completion events release the technician.
+
+### Inspector notices
+
+Only an explicit notice creates inspection holds. Occupying guests are moved
+only to suitable replacements. The original room is vacated, cleaned, and held
+from allocation until an explicit inspection-completed event releases it.
+Cleaning alone does not release an inspection hold.
+
+## API contract
+
+Base URL and API key are read from `.env`; secrets must never be committed or
+printed.
+
+### Reads
+
+- `GET /status`
+- `GET /rooms`
+- `GET /bookings`
+- `GET /events?after=<numeric-cursor>`
+
+### Actions
+
+- `POST /assign` with `{"booking_id": "...", "room": <number>}`
+- `POST /clean` with `{"room": <number>}`
+- `POST /repair` with `{"room": <number>}`
+- `POST /reply` with `message_id`, `text`, `topics`, and `escalate`
+
+The client enforces five requests per second, retries connection/timeout
+failures, accepts all successful `2xx` responses, and pauses honestly for
+`409`/`410` simulation states.
+
+## Development commands
+
+```bash
+pip install -r requirements.txt
+python3 app.py
+python3 -m pytest -q
+python3 verify.py
+```
+
+Open `http://localhost:5000`. Start or restart a hotel day on the assessment
+page; DevStay does not invent a start-day API endpoint.
+
+## Security and repository hygiene
+
+- `.env` and `devstay.db` are ignored by Git.
+- API credentials are loaded only at runtime.
+- Do not paste credentials into logs, documentation, tests, or commits.
+- Use mock API responses for unit tests and run live probes separately.

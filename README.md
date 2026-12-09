@@ -23,7 +23,9 @@ Azzurro/
 ├── hotel_api.py              # Hotel API client with rate limiting
 ├── automation.py             # Main automation engine
 ├── app.py                    # Flask web application
-├── test_devstay.py          # Comprehensive test suite
+├── test_devstay.py           # Core test suite
+├── test_audit_fixes.py       # Live-path regression tests
+├── DEVSTAY_CONTEXT.md        # Detailed architecture and workflow context
 ├── templates/
 │   └── dashboard.html        # Professional web dashboard
 └── static/
@@ -87,7 +89,7 @@ Complete guest relocation workflow:
 - **Guest Messages**: Message log with escalation indicators
 - **Inspection Holds**: Track rooms on inspection hold
 - **API Status**: Clear indication of connection health
-- **Tab Navigation**: Organized views for different data types
+- **Single Scrollable Page**: All operational sections are visible without tabs
 
 ## Database Schema
 
@@ -159,12 +161,15 @@ The dashboard will be accessible at `http://localhost:5000/`
 
 ### Running Tests
 ```bash
-python3 -m pytest test_devstay.py -v
+python3 -m pytest -q
 ```
+
+For the full architecture, data flow, API contract, database state, and
+workflow details, see [DEVSTAY_CONTEXT.md](DEVSTAY_CONTEXT.md).
 
 ## Testing
 
-Comprehensive test suite with 24 tests covering:
+The test suite currently contains 38 passing tests covering:
 
 **Database Tests**:
 - Table initialization
@@ -339,7 +344,7 @@ Complete workflow for room inspections:
 - API status indicator
 
 ✅ **Testing**
-- 24 comprehensive tests
+- 38 comprehensive tests
 - Database operations
 - Rate limiting
 - API client
@@ -369,7 +374,7 @@ Complete workflow for room inspections:
 
 The system is working correctly when:
 1. ✓ Flask starts without errors
-2. ✓ All 24 tests pass
+2. ✓ All 38 tests pass
 3. ✓ Dashboard loads at http://localhost:5000
 4. ✓ API test shows 409 (simulation not running) or other expected responses
 5. ✓ Background worker logs show "Automation worker started"
