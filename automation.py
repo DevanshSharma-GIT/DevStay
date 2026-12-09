@@ -712,7 +712,7 @@ class HotelAutomation:
         booking_id = data.get("booking_id")
         logger.info(f"New booking: {booking_id}")
         
-        # Fetch booking details and try to assign
+        self.ensure_booking_from_event(data, hotel_time)
         booking = db.execute_one("SELECT * FROM bookings WHERE id = ?", (booking_id,))
         if booking and not booking["assigned_room"]:
             room = self.find_suitable_room(
@@ -726,6 +726,39 @@ class HotelAutomation:
                     db.update("bookings", {"assigned_room": room["id"]}, {"id": booking_id})
                     logger.info(f"Auto-assigned room {room['id']} to booking {booking_id}")
 
+    def ensure_booking_from_event(self, data: Dict, hotel_time: int) -> bool:
+        """Persist booking details carried by an event before attempting assignment."""
+        booking_id = data.get("booking_id") or data.get("id")
+        if not booking_id or db.execute_one(
+            "SELECT id FROM bookings WHERE id = ?", (booking_id,)
+        ):
+            return bool(booking_id)
+
+        room_type = data.get("room_type") or data.get("type")
+        if not room_type:
+            return False
+
+        db.insert("bookings", {
+            "id": booking_id,
+            "guest_id": data.get("guest_id"),
+            "guest_name": data.get("guest") or data.get("guest_name"),
+            "room_type": room_type,
+            "children": data.get("children", 0),
+            "nights": data.get("nights", 1),
+            "accessibility_required": data.get(
+                "step_free", data.get("accessibility_required", False)
+            ),
+            "status": data.get("status", "arrived"),
+            "assigned_room": data.get("room"),
+            "special_requests": data.get("comment") or data.get("special_requests", ""),
+            "arrival_time": data.get("arrival_time") or str(hotel_time),
+            "checkout_due": data.get("checkout_due"),
+            "check_in_time": data.get("arrival_time") or str(hotel_time),
+            "check_out_time": data.get("checkout_due"),
+        })
+        logger.info("Stored booking %s from event payload", booking_id)
+        return True
+
     def on_guest_arrived(self, data: Dict, hotel_time):
         """Handle guest arrival event."""
         booking_id = data.get("booking_id")
@@ -734,11 +767,17 @@ class HotelAutomation:
         
         # Update room occupancy
         if room_id:
+            self.ensure_booking_from_event(data, hotel_time)
             db.update("rooms", {"occupancy_status": "occupied", "current_guest_id": booking_id}, {"id": room_id})
+            db.update("bookings", {
+                "assigned_room": str(room_id),
+                "status": data.get("status", "in_house"),
+            }, {"id": booking_id})
         else:
             # Arrival events can precede the hourly booking snapshot. Refresh
             # immediately, then keep the normal per-cycle retry path active.
             self.sync_bookings()
+            self.ensure_booking_from_event(data, hotel_time)
             if not self.assign_booking(booking_id):
                 logger.warning(
                     "Arrival %s has no assignment yet; will retry next cycle",

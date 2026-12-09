@@ -171,6 +171,33 @@ def test_booking_snapshot_does_not_erase_recent_assignment(monkeypatch):
     assert booking["assigned_room"] == "101"
 
 
+def test_arrival_event_can_assign_before_booking_snapshot(monkeypatch):
+    database = Database(":memory:")
+    database.insert("rooms", {
+        "id": "101", "floor": 1, "room_type": "single",
+        "occupancy_status": "vacant", "cleanliness_status": "clean",
+        "maintenance_status": "working", "inspection_hold": 0,
+    })
+    monkeypatch.setattr(automation_module, "db", database)
+    monkeypatch.setattr(automation_module.api, "assign_room", lambda booking_id, room: {"ok": True})
+    engine = automation_module.HotelAutomation()
+    monkeypatch.setattr(engine, "sync_bookings", lambda: None)
+
+    engine.on_guest_arrived({
+        "booking_id": "B-ARRIVED",
+        "guest": "Bella Khan",
+        "room_type": "single",
+        "step_free": False,
+    }, 851)
+
+    booking = database.execute_one(
+        "SELECT guest_name, assigned_room FROM bookings WHERE id = ?",
+        ("B-ARRIVED",),
+    )
+    assert booking["guest_name"] == "Bella Khan"
+    assert booking["assigned_room"] == "101"
+
+
 def test_message_topics_and_escalation_rules():
     engine = HotelAutomation()
     assert engine.message_topics("The power socket has a burning smell", True) == ["room_problem", "safety"]
