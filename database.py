@@ -225,12 +225,36 @@ class Database:
                 "reply_topics": "TEXT",
                 "api_result": "TEXT",
             },
+            "repair_jobs": {
+                "requester_name": "TEXT",
+            },
         }
         for table, columns in migrations.items():
             existing = {row[1] for row in cursor.execute(f"PRAGMA table_info({table})")}
             for name, definition in columns.items():
                 if name not in existing:
                     cursor.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+        cursor.execute("""
+            UPDATE repair_jobs
+            SET started_at = (
+                SELECT start_time FROM staff_assignments
+                WHERE staff_assignments.job_id = repair_jobs.id
+                  AND staff_assignments.job_type = 'repair'
+                ORDER BY start_time ASC
+                LIMIT 1
+            )
+            WHERE started_at IS NULL
+              AND EXISTS (
+                SELECT 1 FROM staff_assignments
+                WHERE staff_assignments.job_id = repair_jobs.id
+                  AND staff_assignments.job_type = 'repair'
+            )
+        """)
+        cursor.execute("""
+            UPDATE repair_jobs
+            SET requester_name = 'Hotel operations'
+            WHERE requester_name IS NULL
+        """)
 
     def execute(self, query, params=()):
         """Execute query and return all results."""

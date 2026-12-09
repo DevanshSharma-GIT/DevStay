@@ -214,6 +214,13 @@ def test_assign_uses_live_api_booking_id_payload():
     )
 
 
+def test_repair_dashboard_shows_requester_and_assignment_fields():
+    js = Path(__file__).parent.joinpath("static", "js", "app.js").read_text()
+    assert "Requested by" in js
+    assert "job.created_at" in js
+    assert "job.started_at" in js
+
+
 def test_dashboard_is_single_scrollable_page():
     html = Path(__file__).parent.joinpath("templates", "dashboard.html").read_text()
     assert "<nav" not in html

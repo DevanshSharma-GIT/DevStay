@@ -79,7 +79,9 @@ function renderDashboard(snapshot) {
       <small>Cleaner ${esc(job.assigned_to || "waiting for availability")} · deadline ${esc(job.deadline)}</small></div>`);
   document.querySelector("#repairs").innerHTML = renderList(repairs, (job) => `
     <div class="record"><strong>Room ${esc(job.room_id)}</strong><span class="${statusClass(job.status)}">${esc(job.status)}</span>
-      <small>Technician ${esc(job.assigned_to)} · ${esc(job.description)} · deadline ${esc(job.deadline)}</small></div>`);
+      <small>Requested by ${esc(job.requester_name || "Hotel operations")} · requested ${esc(job.created_at)}</small>
+      <small>Assigned ${esc(job.started_at || "not assigned")} · Technician ${esc(job.assigned_to || "waiting for technician")}</small>
+      <small>${esc(job.description || "Maintenance request")} · deadline ${esc(job.deadline)}</small></div>`);
   document.querySelector("#inspections").innerHTML = renderList(inspections, (hold) => `
     <div class="record"><strong>Room ${esc(hold.room_id)}</strong><span class="${statusClass(hold.status)}">${esc(hold.status)}</span>
       <small>Deadline ${esc(hold.deadline)} · replacements ${esc(hold.guest_rooms)}</small></div>`);

@@ -531,7 +531,12 @@ class HotelAutomation:
                     "created_at": datetime.utcnow().isoformat()
                 })
 
-                db.update("repair_jobs", {"status": "in_progress", "assigned_to": "1"}, {"id": job["id"]})
+                started_at = datetime.utcnow().isoformat()
+                db.update("repair_jobs", {
+                    "status": "in_progress",
+                    "assigned_to": "1",
+                    "started_at": started_at,
+                }, {"id": job["id"]})
                 logger.info(f"Dispatched repair job {job['id']} to technician for room {room_id}")
             else:
                 logger.warning(f"Failed to dispatch repair for room {room_id}")
@@ -898,7 +903,7 @@ class HotelAutomation:
             "hot", "cold", "not working",
         )):
             booking = db.execute_one(
-                "SELECT assigned_room FROM bookings WHERE id = ?",
+                "SELECT assigned_room, guest_name FROM bookings WHERE id = ?",
                 (booking_id,),
             )
             if booking and booking["assigned_room"]:
@@ -915,6 +920,7 @@ class HotelAutomation:
                         "status": "pending",
                         "priority": "urgent" if safety else "normal",
                         "description": message_text,
+                        "requester_name": booking["guest_name"] or booking_id,
                         "created_at": datetime.utcnow().isoformat(),
                         "deadline": str(hotel_time + REPAIR_DEADLINE),
                     })
@@ -1089,6 +1095,8 @@ class HotelAutomation:
                     "room_id": room_num,
                     "status": "pending",
                     "priority": "high" if "urgent" in notice_text.lower() else "normal",
+                    "description": notice_text,
+                    "requester_name": "Hotel operations",
                     "created_at": datetime.utcnow().isoformat(),
                     "deadline": hotel_time + REPAIR_DEADLINE
                 })
