@@ -67,6 +67,15 @@ def test_api_marks_finished_day_inactive_and_handles_410():
     assert api.simulation_active is False
 
 
+def test_assign_uses_live_api_booking_id_payload():
+    api = HotelAPI()
+    api._make_request = Mock(return_value={"ok": True})
+    api.assign_room("B123", "203")
+    api._make_request.assert_called_once_with(
+        "POST", "assign", {"booking_id": "B123", "room": 203}
+    )
+
+
 def test_dashboard_is_single_scrollable_page():
     html = Path(__file__).parent.joinpath("templates", "dashboard.html").read_text()
     assert "<nav" not in html

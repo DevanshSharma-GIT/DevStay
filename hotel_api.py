@@ -227,7 +227,11 @@ class HotelAPI:
     def assign_room(self, booking_id: str, room_id: str) -> Optional[Dict]:
         """Assign a room to a booking."""
         self._log_activity("assign", "POST", details={"booking": booking_id, "room": room_id})
-        return self._make_request("POST", "assign", {"booking": booking_id, "room": int(room_id)})
+        return self._make_request(
+            "POST",
+            "assign",
+            {"booking_id": booking_id, "room": int(room_id)},
+        )
 
     def mark_room_clean(self, room_id: str) -> Optional[Dict]:
         """Mark a room as clean (dispatch cleaning)."""

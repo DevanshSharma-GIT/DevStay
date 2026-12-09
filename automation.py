@@ -74,12 +74,12 @@ class HotelAutomation:
             logger.info(f"Running cycle at hotel_time: {hotel_time_str} ({hotel_time} minutes)")
             self.prepare_simulation_run(hotel_time, bool(status.get("finished", False)))
 
-            # Process events
-            self.process_events(hotel_time)
-
             # Sync rooms and bookings
             self.sync_rooms()
             self.sync_bookings()
+
+            # Process events after snapshots so arrivals and notices resolve bookings.
+            self.process_events(hotel_time)
             self.reconcile_jobs_and_staff()
 
             # Automation logic
@@ -488,14 +488,12 @@ class HotelAutomation:
 
     def handle_inspection_holds(self, hotel_time):
         """Handle inspection room holds."""
-        # Check inspection holds that are completed
         holds = db.execute("""
             SELECT * FROM inspection_holds
             WHERE status = 'pending'
         """)
-
-        # A deadline does not prove that an inspection was completed.
-        # Holds are released only by an explicit inspection.completed event.
+        for hold in holds:
+            self.process_inspection_room(str(hold["room_id"]))
 
     def handle_messages(self, hotel_time):
         """Handle guest messages and auto-reply."""
@@ -818,6 +816,32 @@ class HotelAutomation:
             "replied_at": None
         })
 
+        if any(word in lowered for word in (
+            "broken", "repair", "water", "air conditioning", "shower",
+            "hot", "cold", "not working",
+        )):
+            booking = db.execute_one(
+                "SELECT assigned_room FROM bookings WHERE id = ?",
+                (booking_id,),
+            )
+            if booking and booking["assigned_room"]:
+                room_id = str(booking["assigned_room"])
+                db.update("rooms", {"maintenance_status": "broken"}, {"id": room_id})
+                existing_repair = db.execute_one("""
+                    SELECT id FROM repair_jobs
+                    WHERE room_id = ? AND status IN ('pending', 'in_progress')
+                """, (room_id,))
+                if not existing_repair:
+                    db.insert("repair_jobs", {
+                        "id": str(uuid.uuid4()),
+                        "room_id": room_id,
+                        "status": "pending",
+                        "priority": "urgent" if safety else "normal",
+                        "description": message_text,
+                        "created_at": datetime.utcnow().isoformat(),
+                        "deadline": str(hotel_time + REPAIR_DEADLINE),
+                    })
+
     def on_notice(self, data: Dict, hotel_time):
         """Handle notice event - inspector workflow, maintenance alerts, etc."""
         notice_text = data.get("text", "").lower()
@@ -854,75 +878,101 @@ class HotelAutomation:
         
         logger.info(f"Inspector rooms: {rooms_to_inspect}, deadline: {inspection_deadline}")
         
-        # For each room requiring inspection
         for room_id in rooms_to_inspect:
-            # Find guest currently in room
-            room = db.execute_one("SELECT * FROM rooms WHERE id = ?", (room_id,))
-            if room and room["occupancy_status"] == "occupied":
-                guest_id = room["current_guest_id"]
-                guest_booking = db.execute_one("""
-                    SELECT * FROM bookings WHERE id = ?
-                """, (guest_id,))
-                
-                if guest_booking:
-                    # Find suitable replacement room
-                    replacement = self.find_suitable_room(
-                        guest_booking["room_type"],
-                        guest_booking["accessibility_required"]
-                    )
-                    
-                    if replacement:
-                        # Assign guest to replacement room
-                        result = api.assign_room(guest_id, replacement["id"])
-                        if result:
-                            logger.info(f"Relocated guest from room {room_id} to {replacement['id']}")
-                            db.update("bookings", {"assigned_room": replacement["id"]}, {"id": guest_id})
-                            db.update("rooms", {
-                                "occupancy_status": "vacant",
-                                "current_guest_id": None,
-                                "cleanliness_status": "dirty",
-                            }, {"id": room_id})
-                            
-                            # Send notification to guest
-                            response = f"Your room needs inspection. We've relocated you to room {replacement['id']} for your convenience."
-                            # Note: Would need message_id from event to reply
-                        else:
-                            logger.warning(f"Failed to relocate guest from room {room_id}")
-                    else:
-                        logger.warning(f"No suitable replacement room for guest in room {room_id}")
-            
-            # Create cleaning job for inspection (high priority)
             existing = db.execute_one("""
-                SELECT id FROM cleaning_jobs WHERE room_id = ? AND priority = 'inspection'
+                SELECT id FROM cleaning_jobs
+                WHERE room_id = ? AND priority = 'inspection'
+                  AND status IN ('pending', 'in_progress')
             """, (room_id,))
-            
             if not existing:
-                job_id = str(uuid.uuid4())
                 db.insert("cleaning_jobs", {
-                    "id": job_id,
+                    "id": str(uuid.uuid4()),
                     "room_id": room_id,
                     "status": "pending",
                     "priority": "inspection",
                     "created_at": datetime.utcnow().isoformat(),
-                    "deadline": inspection_deadline or "16:57"
+                    "deadline": inspection_deadline or "17:02",
                 })
                 logger.info(f"Created inspection cleaning job for room {room_id}")
-            
-            # Create inspection hold
             existing_hold = db.execute_one("""
-                SELECT id FROM inspection_holds WHERE room_id = ?
+                SELECT id FROM inspection_holds
+                WHERE room_id = ? AND status = 'pending'
             """, (room_id,))
-            
             if not existing_hold:
-                hold_id = str(uuid.uuid4())
                 db.insert("inspection_holds", {
-                    "id": hold_id,
+                    "id": str(uuid.uuid4()),
                     "room_id": room_id,
                     "status": "pending",
-                    "deadline": inspection_deadline or "17:57",
-                    "created_at": datetime.utcnow().isoformat()
+                    "deadline": inspection_deadline or "17:02",
+                    "created_at": datetime.utcnow().isoformat(),
                 })
                 logger.info(f"Created inspection hold for room {room_id}")
+            db.update("rooms", {"inspection_hold": 1}, {"id": str(room_id)})
+            self.process_inspection_room(str(room_id))
+
+    def process_inspection_room(self, room_id: str) -> None:
+        """Retry relocation and queue cleaning until an inspection room is vacant."""
+        room = db.execute_one("SELECT * FROM rooms WHERE id = ?", (room_id,))
+        if not room:
+            return
+        if room["occupancy_status"] == "occupied":
+            booking = db.execute_one(
+                "SELECT * FROM bookings WHERE id = ?", (room["current_guest_id"],)
+            )
+            if not booking:
+                booking = db.execute_one("""
+                    SELECT * FROM bookings
+                    WHERE assigned_room = ? AND status IN ('in_house', 'confirmed')
+                    ORDER BY created_at DESC LIMIT 1
+                """, (room_id,))
+            if not booking:
+                logger.warning("Inspection room %s has no current booking", room_id)
+                return
+            replacement = self.find_suitable_room(
+                booking["room_type"],
+                bool(booking["accessibility_required"]),
+                booking["special_requests"] or "",
+            )
+            if not replacement:
+                logger.warning("No suitable replacement for inspection room %s", room_id)
+                return
+            if not api.assign_room(booking["id"], replacement["id"]):
+                logger.warning("Failed to relocate guest from inspection room %s", room_id)
+                return
+            db.update("bookings", {"assigned_room": replacement["id"]}, {"id": booking["id"]})
+            db.update("rooms", {
+                "occupancy_status": "vacant",
+                "current_guest_id": None,
+                "cleanliness_status": "dirty",
+            }, {"id": room_id})
+            db.update("rooms", {
+                "occupancy_status": "occupied",
+                "current_guest_id": booking["id"],
+            }, {"id": replacement["id"]})
+            logger.info("Relocated guest %s from inspection room %s to %s",
+                        booking["id"], room_id, replacement["id"])
+
+        room = db.execute_one("SELECT * FROM rooms WHERE id = ?", (room_id,))
+        if room and room["occupancy_status"] == "vacant" and room["cleanliness_status"] == "dirty":
+            existing = db.execute_one("""
+                SELECT id FROM cleaning_jobs
+                WHERE room_id = ? AND priority = 'inspection'
+                  AND status IN ('pending', 'in_progress')
+            """, (room_id,))
+            if not existing:
+                hold = db.execute_one(
+                    "SELECT deadline FROM inspection_holds WHERE room_id = ? AND status = 'pending'",
+                    (room_id,),
+                )
+                db.insert("cleaning_jobs", {
+                    "id": str(uuid.uuid4()),
+                    "room_id": room_id,
+                    "status": "pending",
+                    "priority": "inspection",
+                    "created_at": datetime.utcnow().isoformat(),
+                    "deadline": hold["deadline"] if hold else "17:02",
+                })
+                logger.info("Queued inspection cleaning for room %s", room_id)
 
     def handle_repair_notice(self, data: Dict, hotel_time):
         """Handle repair/maintenance notice."""
