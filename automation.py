@@ -503,7 +503,7 @@ class HotelAutomation:
 
         while busy_count < MAX_CLEANERS:
             # Find next pending cleaning job for vacant rooms, prioritizing inspections
-            job = db.execute_one("""
+            candidate_jobs = db.execute("""
                 SELECT * FROM cleaning_jobs
                 WHERE status = 'pending' 
                   AND room_id NOT IN (
@@ -522,8 +522,23 @@ class HotelAutomation:
                     CAST(deadline AS INTEGER) ASC,
                     created_at ASC,
                     id ASC
-                LIMIT 1
             """)
+
+            job = None
+            for candidate in candidate_jobs:
+                active_booking = db.execute_one("""
+                    SELECT id FROM bookings
+                    WHERE assigned_room = ?
+                      AND status NOT IN ('checked_out', 'completed', 'cancelled')
+                    LIMIT 1
+                """, (candidate["room_id"],))
+                current_room = db.execute_one(
+                    "SELECT occupancy_status FROM rooms WHERE id = ?",
+                    (candidate["room_id"],),
+                )
+                if not active_booking and current_room and current_room["occupancy_status"] == "vacant":
+                    job = candidate
+                    break
 
             if not job:
                 logger.debug(f"No pending cleaning jobs found for vacant rooms")
@@ -531,24 +546,6 @@ class HotelAutomation:
 
             room_id = job["room_id"]
             logger.info(f"Found cleaning job {job['id']} for room {room_id}")
-
-            # The room snapshot can be stale after a guest is assigned. Never
-            # send a cleaner when an active booking now owns this room.
-            active_booking = db.execute_one("""
-                SELECT id FROM bookings
-                WHERE assigned_room = ?
-                  AND status NOT IN ('checked_out', 'completed', 'cancelled')
-                LIMIT 1
-            """, (room_id,))
-            current_room = db.execute_one(
-                "SELECT occupancy_status FROM rooms WHERE id = ?", (room_id,)
-            )
-            if active_booking or not current_room or current_room["occupancy_status"] != "vacant":
-                logger.info(
-                    "Deferring cleaning job %s for occupied/assigned room %s",
-                    job["id"], room_id,
-                )
-                break
             
             # Call API to send cleaner
             api_result = api.mark_room_clean(room_id)

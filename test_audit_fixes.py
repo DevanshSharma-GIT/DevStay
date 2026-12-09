@@ -113,6 +113,36 @@ def test_dirty_vacant_rooms_recover_missing_cleaning_jobs(monkeypatch):
     assert [(job["room_id"], job["status"]) for job in jobs] == [("401", "pending")]
 
 
+def test_cleaning_dispatch_skips_blocked_job_and_uses_next_room(monkeypatch):
+    database = Database(":memory:")
+    for room_id, occupancy in (("101", "occupied"), ("102", "vacant")):
+        database.insert("rooms", {
+            "id": room_id, "floor": 1, "room_type": "single",
+            "occupancy_status": occupancy, "cleanliness_status": "dirty",
+            "maintenance_status": "working",
+        })
+    database.insert("bookings", {
+        "id": "B1", "room_type": "single", "status": "in_house",
+        "assigned_room": "101",
+    })
+    for room_id in ("101", "102"):
+        database.insert("cleaning_jobs", {
+            "id": f"clean-{room_id}", "room_id": room_id, "status": "pending",
+            "priority": "normal", "deadline": "100",
+        })
+    monkeypatch.setattr(automation_module, "db", database)
+    monkeypatch.setattr(automation_module.api, "mark_room_clean", lambda room: {"ok": True})
+
+    automation_module.HotelAutomation().dispatch_cleaning(720)
+
+    assert database.execute_one(
+        "SELECT status FROM cleaning_jobs WHERE room_id='102'"
+    )["status"] == "in_progress"
+    assert database.execute_one(
+        "SELECT status FROM cleaning_jobs WHERE room_id='101'"
+    )["status"] == "pending"
+
+
 def test_arrival_retry_reassigns_active_unassigned_bookings(monkeypatch):
     database = Database(":memory:")
     database.insert("bookings", {

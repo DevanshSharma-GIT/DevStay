@@ -158,7 +158,8 @@ Checkout events and reconciliation of dirty vacant rooms create one cleaning
 job. Two cleaners are dispatched FIFO with inspection priority and deadline
 ordering. Occupied rooms, rooms assigned to active bookings, and rooms with
 active cleaning jobs are excluded from allocation and `/clean` dispatch.
-Completion events release the cleaner and mark the job complete.
+Blocked jobs do not stop dispatching later eligible jobs. Completion events
+release the cleaner and mark the job complete.
 
 ### Repairs and messages
 
