@@ -48,9 +48,9 @@ def start_automation_worker():
 
 @app.before_request
 def setup():
-    """Setup on first request."""
+    """Keep the worker alive if the development server reloads it."""
     global worker_thread
-    if worker_thread is None:
+    if worker_thread is None or not worker_thread.is_alive():
         worker_thread = start_automation_worker()
 
 
@@ -317,4 +317,8 @@ def get_dashboard():
 
 
 if __name__ == "__main__":
+    # Start automation independently of browser traffic so deadlines are
+    # handled while the dashboard is closed.
+    if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+        worker_thread = start_automation_worker()
     app.run(debug=True, host="0.0.0.0", port=5000)
