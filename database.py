@@ -192,6 +192,13 @@ class Database:
                 )
             """)
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS run_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT
+                )
+            """)
+
             conn.commit()
             self._migrate_columns(cursor)
 
@@ -214,6 +221,9 @@ class Database:
                 "content": "TEXT",
                 "received_at": "TEXT",
                 "created_at": "TEXT",
+                "reply_text": "TEXT",
+                "reply_topics": "TEXT",
+                "api_result": "TEXT",
             },
         }
         for table, columns in migrations.items():

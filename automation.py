@@ -72,6 +72,7 @@ class HotelAutomation:
             hotel_time_str = status.get("hotel_time", "0:00")
             hotel_time = convert_hotel_time_to_minutes(hotel_time_str)
             logger.info(f"Running cycle at hotel_time: {hotel_time_str} ({hotel_time} minutes)")
+            self.prepare_simulation_run(hotel_time, bool(status.get("finished", False)))
 
             # Process events
             self.process_events(hotel_time)
@@ -94,6 +95,54 @@ class HotelAutomation:
         except Exception as e:
             logger.error(f"Error in automation cycle: {e}", exc_info=True)
             return False
+
+    def prepare_simulation_run(self, hotel_time: int, finished: bool) -> None:
+        """Clear operational state when the API starts a fresh hotel day."""
+        previous_time = db.execute_one(
+            "SELECT value FROM run_state WHERE key = 'last_hotel_time'"
+        )
+        previous_finished = db.execute_one(
+            "SELECT value FROM run_state WHERE key = 'finished'"
+        )
+        previous_minutes = int(previous_time[0]) if previous_time and previous_time[0] else None
+        was_finished = bool(previous_finished and previous_finished[0] == "1")
+        new_day = (
+            previous_minutes is not None
+            and hotel_time < previous_minutes - 60
+            and (was_finished or previous_minutes >= 21 * 60)
+        )
+        run_ended = finished and not was_finished
+        if new_day or run_ended:
+            self.clear_run_data()
+            logger.info(
+                "Cleared hotel-day state (%s)",
+                "new day" if new_day else "day finished",
+            )
+
+        db.update(
+            "run_state",
+            {"value": str(hotel_time)},
+            {"key": "last_hotel_time"},
+        ) if previous_time else db.insert("run_state", {
+            "key": "last_hotel_time", "value": str(hotel_time)
+        })
+        if previous_finished:
+            db.update("run_state", {"value": "1" if finished else "0"}, {"key": "finished"})
+        else:
+            db.insert("run_state", {"key": "finished", "value": "1" if finished else "0"})
+
+    @staticmethod
+    def clear_run_data() -> None:
+        """Remove operational records so the dashboard never mixes hotel days."""
+        for table in (
+            "bookings", "rooms", "cleaning_jobs", "repair_jobs",
+            "guest_messages", "inspection_holds", "staff_assignments",
+            "action_history", "activity_log",
+        ):
+            db.execute(f"DELETE FROM {table}")
+        db.update("api_events_cursor", {"last_event_id": 0}, {"id": 1})
+        if activity_log:
+            activity_log.clear()
 
     def process_events(self, hotel_time):
         """Process new events from API."""
@@ -293,8 +342,8 @@ class HotelAutomation:
                   )
                 ORDER BY 
                     CASE WHEN priority = 'inspection' THEN 0 ELSE 1 END,
-                    deadline ASC,
-                    created_at ASC
+                    created_at ASC,
+                    id ASC
                 LIMIT 1
             """)
 
@@ -345,7 +394,10 @@ class HotelAutomation:
         job = db.execute_one("""
             SELECT * FROM repair_jobs
             WHERE status = 'pending'
-            ORDER BY priority DESC, deadline ASC, created_at ASC
+            ORDER BY
+                CASE priority WHEN 'urgent' THEN 0 WHEN 'inspection' THEN 1 ELSE 2 END,
+                created_at ASC,
+                id ASC
             LIMIT 1
         """)
 
@@ -405,12 +457,21 @@ class HotelAutomation:
             )
             result = api.send_reply(message_id, response, escalate=bool(escalate), topics=topics)
             if result:
-                db.update("guest_messages", {"status": "replied", "replied_at": datetime.utcnow().isoformat()}, {"id": msg["id"]})
+                db.update("guest_messages", {
+                    "status": "replied",
+                    "replied_at": datetime.utcnow().isoformat(),
+                    "reply_text": response,
+                    "reply_topics": json.dumps(topics),
+                    "api_result": json.dumps(result),
+                }, {"id": msg["id"]})
                 logger.info(f"Replied to message {msg['id']}")
             elif api.last_error_status == 409 and "already has a reply" in (api.last_error_message or ""):
                 db.update("guest_messages", {
                     "status": "replied",
                     "replied_at": datetime.utcnow().isoformat(),
+                    "reply_text": response,
+                    "reply_topics": json.dumps(topics),
+                    "api_result": json.dumps({"status": "already_replied"}),
                 }, {"id": msg["id"]})
 
     @staticmethod

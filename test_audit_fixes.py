@@ -10,6 +10,7 @@ from automation import (
     SAFETY_REPLY_DEADLINE,
     HotelAutomation,
 )
+import automation as automation_module
 from database import Database
 from hotel_api import HotelAPI
 
@@ -22,7 +23,27 @@ def test_deadlines_are_hotel_minutes():
 def test_existing_schema_migrates_legacy_message_columns():
     database = Database(":memory:")
     columns = {row[1] for row in database.execute("PRAGMA table_info(guest_messages)")}
-    assert {"message_id", "text", "content", "received_at", "created_at"} <= columns
+    assert {
+        "message_id", "text", "content", "received_at", "created_at",
+        "reply_text", "reply_topics", "api_result",
+    } <= columns
+
+
+def test_new_hotel_day_clears_previous_run_state(monkeypatch):
+    database = Database(":memory:")
+    database.insert("rooms", {
+        "id": "101", "floor": 1, "room_type": "single",
+        "occupancy_status": "vacant", "cleanliness_status": "dirty",
+        "maintenance_status": "working", "last_updated": "old",
+    })
+    database.insert("run_state", {"key": "last_hotel_time", "value": "1320"})
+    database.insert("run_state", {"key": "finished", "value": "1"})
+    monkeypatch.setattr(automation_module, "db", database)
+    monkeypatch.setattr(automation_module, "activity_log", None)
+    engine = automation_module.HotelAutomation()
+    engine.prepare_simulation_run(360, False)
+    assert database.execute("SELECT * FROM rooms") == []
+    assert database.execute_one("SELECT last_event_id FROM api_events_cursor")[0] == 0
 
 
 def test_message_topics_and_escalation_rules():

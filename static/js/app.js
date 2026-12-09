@@ -65,8 +65,9 @@ function renderDashboard(snapshot) {
       <small>Deadline ${esc(hold.deadline)} · replacements ${esc(hold.guest_rooms)}</small></div>`);
   document.querySelector("#messages").innerHTML = renderList(messages, (message) => `
     <div class="record"><strong>${esc(message.message_id)}</strong><span class="${statusClass(message.status)}">${esc(message.status)}${message.escalate ? " · ESCALATED" : ""}</span>
-      <small>${esc(message.text || message.content)} </small>
-      <small>Reply time: ${esc(message.replied_at)} · API result is recorded in activity</small></div>`);
+      <small>Guest: ${esc(message.text || message.content)}</small>
+      <small>Reply: ${esc(message.reply_text || "Pending automatic reply")}</small>
+      <small>Topics: ${esc(message.reply_topics || "—")} · Reply time: ${esc(message.replied_at)} · API: ${esc(message.api_result || "pending")}</small></div>`);
   document.querySelector("#activity").innerHTML = renderList(activity, (entry) => `
     <div class="activity-entry"><time>${esc(entry.timestamp)}</time><strong>${esc(entry.status)}</strong>
       <span>${esc(entry.action)}</span><small>${esc(JSON.stringify(entry.details || {}))}</small></div>`);
