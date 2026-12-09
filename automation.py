@@ -175,7 +175,13 @@ class HotelAutomation:
                     self.on_room_cleaned(data, hotel_time)
                 elif event_type in ("repair.finished", "room.repaired"):
                     self.on_room_repaired(data, hotel_time)
-                elif event_type in ("message.received", "guest.message"):
+                elif event_type in (
+                    "message.received",
+                    "guest.message",
+                    "guest.request",
+                    "guest.request.received",
+                    "message.requested",
+                ):
                     self.on_guest_message(data, hotel_time)
                 elif event_type == "notice":
                     self.on_notice(data, hotel_time)
@@ -1018,12 +1024,18 @@ class HotelAutomation:
 
     def on_guest_message(self, data: Dict, hotel_time):
         """Handle guest message event - create message record and auto-reply if urgent."""
-        booking_id = data.get("booking_id")
-        message_id = data.get("message_id") or data.get("id")
+        booking_id = data.get("booking_id") or data.get("booking")
+        message_id = (
+            data.get("message_id")
+            or data.get("request_id")
+            or data.get("id")
+        )
         message_text = (
             data.get("text")
             or data.get("message")
             or data.get("content")
+            or data.get("request")
+            or data.get("body")
             or ""
         )
         lowered = message_text.lower()

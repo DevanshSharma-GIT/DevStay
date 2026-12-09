@@ -291,6 +291,34 @@ def test_arrival_without_booking_snapshot_is_retried(monkeypatch):
     ) == []
 
 
+def test_guest_request_event_is_stored_and_replied(monkeypatch):
+    database = Database(":memory:")
+    monkeypatch.setattr(automation_module, "db", database)
+    monkeypatch.setattr(
+        automation_module.api,
+        "send_reply",
+        lambda message_id, text, escalate, topics: {"ok": True},
+    )
+    engine = automation_module.HotelAutomation()
+
+    engine.on_guest_message({
+        "booking": "B-REQUEST",
+        "request_id": "M-REQUEST",
+        "body": "The shower is broken.",
+    }, 600)
+    engine.handle_messages(600)
+
+    message = database.execute_one(
+        "SELECT status, message_id, text FROM guest_messages WHERE id = ?",
+        ("M-REQUEST",),
+    )
+    assert dict(message) == {
+        "status": "replied",
+        "message_id": "M-REQUEST",
+        "text": "The shower is broken.",
+    }
+
+
 def test_message_topics_and_escalation_rules():
     engine = HotelAutomation()
     assert engine.message_topics("The power socket has a burning smell", True) == ["room_problem", "safety"]
