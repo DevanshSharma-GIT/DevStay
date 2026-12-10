@@ -12,7 +12,7 @@ function renderDashboard(snapshot) {
     messages, inspections, activity } = snapshot;
   const waiting = snapshot.waiting_bookings || bookings.filter((booking) =>
     !booking.assigned_room &&
-    !["checked_out", "completed", "cancelled"].includes(booking.status));
+    !["checked_out", "completed", "cancelled", "lost"].includes(booking.status));
   const occupied = rooms.filter((room) => room.occupancy_status === "occupied").length;
   const clean = rooms.filter((room) => room.cleanliness_status === "clean").length;
   const activeCleaning = cleaning.filter((job) => job.status === "in_progress");

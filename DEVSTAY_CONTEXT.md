@@ -74,7 +74,7 @@ The worker runs approximately every five seconds. Each cycle:
 
 1. Gets `/status` and reads API `hotel_time`.
 2. Detects a fresh or finished hotel day and clears old operational state.
-3. Gets `/rooms` and `/bookings`.
+3. Gets `/rooms` and every page of a consistent `/bookings` report.
 4. Pages through `/events?after=...` and persists the numeric cursor.
 5. Reconciles jobs and staff against current room state.
 6. Prioritizes in-house/arrived/waiting bookings first, then pre-allocates
@@ -146,6 +146,12 @@ the next hotel day starts at event cursor zero.
 The planner only selects vacant, clean, working, non-held rooms. A larger room
 is allowed, a smaller room is not, and `step_free` guests are restricted to
 floor one. Active bookings already holding a room are excluded from selection.
+Explicit statements that a guest cannot manage steps are treated as step-free
+requirements even when the structured accessibility flag is unset.
+An explicit request for the top half of the four-floor building requires
+floor 3 or higher; mentions of a top floor without a request do not.
+An explicit partner joining a single booking requires at least a double room;
+requests for either of the two lowest levels require floor 1 or 2.
 Assignments are attempted for new bookings and retried for every active
 unassigned booking each cycle. Arrival and booking-created events also seed a
 complete local booking record when the hourly booking report has not exposed
@@ -154,6 +160,10 @@ not found, the worker refreshes the room snapshot once and retries before
 leaving the booking waiting. Explicit floor requests in booking comments are
 treated as hard constraints, and arrivals that lack booking details are stored
 in a durable pending-arrival queue until the booking snapshot becomes available.
+Arrivals without booking details appear on the dashboard by booking ID.
+During a lift outage, bookings with children are assigned only to reachable
+floors; affected existing assignments are retried until moved. The outage
+notice is recovered from event history when the worker restarts.
 
 ### Cleaning
 
@@ -168,10 +178,13 @@ release the cleaner and mark the job complete.
 
 Every message or supported guest-request event is persisted and replied to
 once. Safety and refund requests are escalated; ordinary messages are not.
+Safety detection includes unsecured doors and falls reported with swelling,
+pain, injury, or bleeding.
 Room-problem messages create a deduplicated repair job, even if the booking
 snapshot arrives later. Supported guest-request event variants are replied to
 with the same deadline and escalation rules. One technician receives
 urgent/deadline-first work, and completion events release the technician.
+Other pending repairs in the same room remain queued until individually completed.
 
 ### Inspector notices
 

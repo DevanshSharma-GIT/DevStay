@@ -233,9 +233,42 @@ class HotelAPI:
         return result.get("rooms", []) if result and isinstance(result, dict) else result
 
     def get_bookings(self) -> Optional[List[Dict]]:
-        """Get list of bookings."""
+        """Get every page of one consistent booking report."""
         result = self._make_request("GET", "bookings")
-        return result.get("bookings", []) if result and isinstance(result, dict) else result
+        if result is None:
+            return None
+        if isinstance(result, list):
+            return result
+        if not isinstance(result, dict) or not isinstance(result.get("bookings"), list):
+            logger.error("Invalid booking report response")
+            return None
+
+        pages = result.get("pages", 1)
+        if not isinstance(pages, int) or isinstance(pages, bool) or pages < 1:
+            logger.error("Invalid booking report page count: %r", pages)
+            return None
+        if result.get("page", 1) != 1:
+            logger.error("Booking report did not begin at page 1")
+            return None
+
+        bookings = list(result["bookings"])
+        report_time = result.get("report_time")
+        for page_number in range(2, pages + 1):
+            page = self._make_request("GET", f"bookings?page={page_number}")
+            if page is None:
+                logger.error("Failed to fetch booking report page %s", page_number)
+                return None
+            if (
+                not isinstance(page, dict)
+                or page.get("page") != page_number
+                or page.get("pages") != pages
+                or page.get("report_time") != report_time
+                or not isinstance(page.get("bookings"), list)
+            ):
+                logger.error("Inconsistent booking report page %s", page_number)
+                return None
+            bookings.extend(page["bookings"])
+        return bookings
 
     def get_events(self, after: int = 0) -> Optional[List[Dict]]:
         """Get events after a specific ID."""

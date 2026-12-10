@@ -49,6 +49,7 @@ class HotelAutomation:
 
     def __init__(self):
         self.last_event_id = 0
+        self.lift_notices_recovered = False
         self.load_cursor()
 
     def load_cursor(self):
@@ -79,12 +80,17 @@ class HotelAutomation:
             if not self.sync_rooms() or not self.sync_bookings():
                 return False
 
+            if not self.recover_lift_notices():
+                return False
             # Process events after snapshots so arrivals and notices resolve bookings.
             self.process_events(hotel_time)
             self.resolve_pending_arrivals(hotel_time)
             self.reconcile_jobs_and_staff()
 
             # Automation logic
+            self.handle_accessibility_relocations()
+            self.handle_lift_relocations()
+            self.handle_floor_relocations()
             self.handle_new_bookings(hotel_time)
             self.handle_arrivals(hotel_time)
             self.handle_checkouts(hotel_time)
@@ -118,6 +124,8 @@ class HotelAutomation:
         if new_day or run_ended:
             self.clear_run_data()
             self.last_event_id = 0
+            self.lift_notices_recovered = False
+            db.execute("DELETE FROM run_state WHERE key = 'lift_max_floor' OR key LIKE 'relocated:%' OR key LIKE 'missing:%'")
             logger.info(
                 "Cleared hotel-day state (%s)",
                 "new day" if new_day else "day finished",
@@ -245,17 +253,28 @@ class HotelAutomation:
         bookings = api.get_bookings()
         if bookings is None:
             return False
-        if not bookings:
-            return True
 
+        live_booking_ids = set()
         for booking in bookings:
             booking_id = booking.get("booking_id")
-            existing = db.execute_one("SELECT id FROM bookings WHERE id = ?", (booking_id,))
-            incoming_room = booking.get("room")
+            live_booking_ids.add(booking_id)
+            db.execute("DELETE FROM run_state WHERE key = ?", (f"missing:{booking_id}",))
             current = db.execute_one(
-                "SELECT assigned_room FROM bookings WHERE id = ?",
+                "SELECT id, status, assigned_room FROM bookings WHERE id = ?",
                 (booking_id,),
             )
+            existing = current
+            incoming_room = booking.get("room")
+            relocation = db.execute_one(
+                "SELECT value FROM run_state WHERE key = ?", (f"relocated:{booking_id}",)
+            )
+            if relocation:
+                if booking.get("status") in ("checked_out", "completed", "cancelled", "lost"):
+                    db.execute("DELETE FROM run_state WHERE key = ?", (f"relocated:{booking_id}",))
+                elif str(incoming_room) == relocation["value"]:
+                    db.execute("DELETE FROM run_state WHERE key = ?", (f"relocated:{booking_id}",))
+                else:
+                    incoming_room = relocation["value"]
             # The booking report is refreshed only once per hotel hour. Do not
             # erase a room assigned successfully by this worker when that
             # stale report still contains room=null.
@@ -263,25 +282,31 @@ class HotelAutomation:
                 incoming_room is None
                 and current
                 and current["assigned_room"] is not None
-                and booking.get("status") not in ("checked_out", "completed", "cancelled")
+                and booking.get("status") not in ("checked_out", "completed", "cancelled", "lost")
             ):
                 incoming_room = current["assigned_room"]
+            status = booking.get("status")
+            if (
+                current
+                and current["status"] in ("checked_out", "completed", "cancelled", "lost")
+                and status not in ("checked_out", "completed", "cancelled", "lost")
+            ):
+                status = current["status"]
             if incoming_room and not self.room_meets_requirements(
                 incoming_room, booking
             ):
                 logger.warning(
-                    "Ignoring unsuitable API room %s for booking %s; retrying allocation",
+                    "Unsuitable API room %s for booking %s; relocation required",
                     incoming_room,
                     booking_id,
                 )
-                incoming_room = None
             
             booking_data = {
                 "id": booking_id,
                 "guest_name": booking.get("guest"),  # API uses "guest" not "guest_name"
                 "room_type": booking.get("room_type"),
                 "accessibility_required": booking.get("step_free", False),  # API uses "step_free"
-                "status": booking.get("status"),
+                "status": status,
                 "assigned_room": incoming_room,  # API uses "room"
                 "special_requests": booking.get("comment", ""),
                 "children": booking.get("children", 0),
@@ -296,6 +321,41 @@ class HotelAutomation:
                 db.update("bookings", booking_data, {"id": booking_id})
             else:
                 db.insert("bookings", booking_data)
+
+        # A checkout can disappear from the API snapshot while its local
+        # booking still reserves a room. A pending cleaning job plus a live
+        # vacant/dirty room is enough evidence to release that stale booking.
+        stale_bookings = db.execute("""
+            SELECT b.id
+            FROM bookings b
+            JOIN rooms r ON r.id = b.assigned_room
+            WHERE b.status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
+              AND r.occupancy_status = 'vacant'
+              AND r.cleanliness_status = 'dirty'
+              AND EXISTS (
+                  SELECT 1 FROM cleaning_jobs c
+                  WHERE c.room_id = b.assigned_room
+                    AND c.status IN ('pending', 'in_progress')
+              )
+        """)
+        for booking in stale_bookings:
+            if booking["id"] not in live_booking_ids:
+                db.update(
+                    "bookings",
+                    {"status": "checked_out"},
+                    {"id": booking["id"]},
+                )
+        missing_bookings = db.execute("""
+            SELECT b.id FROM bookings b JOIN rooms r ON r.id = b.assigned_room
+            WHERE b.status = 'in_house' AND r.occupancy_status = 'vacant'
+              AND datetime(b.created_at) < datetime('now', '-10 minutes')
+        """)
+        for booking in missing_bookings:
+            if booking["id"] not in live_booking_ids:
+                key = f"missing:{booking['id']}"
+                if not db.execute_one("SELECT key FROM run_state WHERE key = ?", (key,)):
+                    db.insert("run_state", {"key": key, "value": "1"})
+                    logger.warning("Booking %s is absent from the complete report and its room is vacant", booking["id"])
         return True
 
     def reconcile_jobs_and_staff(self):
@@ -332,30 +392,12 @@ class HotelAutomation:
                     "end_time": datetime.utcnow().isoformat(),
                 }, {"job_id": job["id"], "status": "working"})
 
-        for job in db.execute("""
-            SELECT * FROM repair_jobs
-            WHERE status IN ('pending', 'in_progress')
-        """):
-            room = db.execute_one(
-                "SELECT maintenance_status FROM rooms WHERE id = ?",
-                (job["room_id"],),
-            )
-            if room and room["maintenance_status"] == "working":
-                db.update("repair_jobs", {
-                    "status": "completed",
-                    "completed_at": datetime.utcnow().isoformat(),
-                }, {"id": job["id"]})
-                db.update("staff_assignments", {
-                    "status": "completed",
-                    "end_time": datetime.utcnow().isoformat(),
-                }, {"job_id": job["id"], "status": "working"})
-
     def handle_new_bookings(self, hotel_time):
         """Handle new bookings by pre-allocating rooms."""
         # Find unassigned pending bookings
         bookings = db.execute("""
             SELECT * FROM bookings 
-            WHERE status NOT IN ('checked_out', 'completed', 'cancelled')
+            WHERE status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
               AND assigned_room IS NULL
             ORDER BY
                 CASE
@@ -374,7 +416,7 @@ class HotelAutomation:
             special_requests = booking["special_requests"] or ""
 
             # Find suitable room
-            room = self.find_suitable_room(room_type, accessibility, special_requests)
+            room = self.find_suitable_room(room_type, accessibility, special_requests, booking["children"])
             if room:
                 result = api.assign_room(booking_id, room["id"])
                 if result:
@@ -385,7 +427,7 @@ class HotelAutomation:
         """Handle guest arrivals."""
         bookings = db.execute("""
             SELECT * FROM bookings 
-            WHERE status NOT IN ('checked_out', 'completed', 'cancelled')
+            WHERE status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
               AND assigned_room IS NULL
             ORDER BY
                 CASE
@@ -433,7 +475,7 @@ class HotelAutomation:
                     {"booking_id": pending["booking_id"]},
                 )
                 continue
-            if booking["status"] in ("checked_out", "completed", "cancelled"):
+            if booking["status"] in ("checked_out", "completed", "cancelled", "lost"):
                 db.execute(
                     "DELETE FROM pending_arrivals WHERE booking_id = ?",
                     (pending["booking_id"],),
@@ -512,10 +554,11 @@ class HotelAutomation:
         """Dispatch cleaning jobs to available cleaners and call API."""
         # Get available cleaners
         busy_cleaners = db.execute("""
-            SELECT COUNT(DISTINCT staff_number) FROM staff_assignments
+            SELECT DISTINCT staff_number FROM staff_assignments
             WHERE staff_role = 'cleaner' AND status = 'working'
         """)
-        busy_count = busy_cleaners[0][0] if busy_cleaners else 0
+        busy_numbers = {row["staff_number"] for row in busy_cleaners}
+        busy_count = len(busy_numbers)
 
         # Check how many cleaning jobs exist
         all_jobs = db.execute("SELECT COUNT(*) FROM cleaning_jobs")
@@ -526,6 +569,7 @@ class HotelAutomation:
 
         logger.info(f"dispatch_cleaning: {busy_count} cleaners busy (max {MAX_CLEANERS}), {pending_count}/{total_jobs} jobs pending")
 
+        skipped_jobs = set()
         while busy_count < MAX_CLEANERS:
             # Find next pending cleaning job for vacant rooms, prioritizing inspections
             candidate_jobs = db.execute("""
@@ -537,7 +581,7 @@ class HotelAutomation:
                   AND room_id NOT IN (
                       SELECT assigned_room FROM bookings
                       WHERE assigned_room IS NOT NULL
-                        AND status NOT IN ('checked_out', 'completed', 'cancelled')
+                        AND status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
                   )
                   AND room_id IN (
                       SELECT id FROM rooms WHERE cleanliness_status = 'dirty'
@@ -551,10 +595,12 @@ class HotelAutomation:
 
             job = None
             for candidate in candidate_jobs:
+                if candidate["id"] in skipped_jobs:
+                    continue
                 active_booking = db.execute_one("""
                     SELECT id FROM bookings
                     WHERE assigned_room = ?
-                      AND status NOT IN ('checked_out', 'completed', 'cancelled')
+                      AND status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
                     LIMIT 1
                 """, (candidate["room_id"],))
                 current_room = db.execute_one(
@@ -576,7 +622,10 @@ class HotelAutomation:
             api_result = api.mark_room_clean(room_id)
             if api_result:
                 # Only update DB if API call succeeded
-                cleaner_num = busy_count + 1
+                cleaner_num = next(
+                    number for number in range(1, MAX_CLEANERS + 1)
+                    if number not in busy_numbers
+                )
                 assignment_id = str(uuid.uuid4())
                 db.insert("staff_assignments", {
                     "id": assignment_id,
@@ -591,7 +640,14 @@ class HotelAutomation:
 
                 db.update("cleaning_jobs", {"status": "in_progress", "assigned_to": str(cleaner_num)}, {"id": job["id"]})
                 logger.info(f"✅ Dispatched cleaning job {job['id']} to cleaner {cleaner_num} for room {room_id}")
+                busy_numbers.add(cleaner_num)
                 busy_count += 1
+            elif (
+                api.last_error_status == 409
+                and "cleaner is already in that room" in (api.last_error_message or "").lower()
+            ):
+                logger.warning("Room %s is already being cleaned; trying the next job", room_id)
+                skipped_jobs.add(job["id"])
             else:
                 logger.warning(f"❌ Failed to dispatch cleaning for room {room_id}, stopping dispatch cycle")
                 break
@@ -719,7 +775,7 @@ class HotelAutomation:
                 "Thank you for reporting this. Your message has been escalated to the hotel "
                 "team for immediate attention, and staff will follow up promptly."
             )
-        if any(word in lowered for word in ("broken", "repair", "water", "air conditioning", "shower")):
+        if any(word in lowered for word in ("broken", "repair", "water", "air conditioning", "shower")) or HotelAutomation.is_running_toilet(text) or HotelAutomation.is_wall_unit_blowing_warm(text):
             return (
                 "Thank you for letting us know. I’ve recorded the room problem and sent it "
                 "to maintenance for attention as soon as possible."
@@ -757,7 +813,7 @@ class HotelAutomation:
         if any(word in lowered for word in (
             "broken", "repair", "water", "air conditioning", "shower",
             "burning", "socket", "power",
-        )):
+        )) or HotelAutomation.is_running_toilet(text) or HotelAutomation.is_wall_unit_blowing_warm(text):
             topics.append("room_problem")
         if any(word in lowered for word in ("noise", "loud", "shouting")):
             topics.append("noise")
@@ -781,7 +837,8 @@ class HotelAutomation:
         # hotel_time is a string like "13:29", needs to be converted to minutes
         pass
 
-    def find_suitable_room(self, room_type: str, accessibility: bool, special_requests: str = "") -> Optional[Dict]:
+    def find_suitable_room(self, room_type: str, accessibility: bool, special_requests: str = "",
+                           children: int = 0, min_floor: int = 0, max_floor: int = 0) -> Optional[Dict]:
         """Find a suitable vacant room matching requirements."""
         query = """
             SELECT * FROM rooms
@@ -796,19 +853,31 @@ class HotelAutomation:
               AND id NOT IN (
                   SELECT assigned_room FROM bookings
                   WHERE assigned_room IS NOT NULL
-                    AND status NOT IN ('checked_out', 'completed', 'cancelled')
+                    AND status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
+                    AND id NOT IN (
+                        SELECT substr(key, 9) FROM run_state WHERE key LIKE 'missing:%'
+                    )
               )
         """
         
-        if accessibility or any(term in special_requests.lower() for term in ("step_free", "step-free", "accessible")):
+        if self.requires_step_free(accessibility, special_requests):
             query += " AND floor = 1"
         else:
-            min_floor, max_floor = self.requested_floor_bounds(special_requests)
-            if min_floor is not None:
-                query += f" AND floor >= {min_floor}"
-            if max_floor is not None:
-                query += f" AND floor <= {max_floor}"
+            requested_min_floor, requested_max_floor = self.requested_floor_bounds(special_requests)
+            if requested_min_floor is not None:
+                query += f" AND floor >= {requested_min_floor}"
+            if requested_max_floor is not None:
+                query += f" AND floor <= {requested_max_floor}"
 
+        if min_floor:
+            query += f" AND floor >= {min_floor}"
+        if max_floor:
+            query += f" AND floor <= {max_floor}"
+        lift_limit = db.execute_one("SELECT value FROM run_state WHERE key = 'lift_max_floor'")
+        if children and lift_limit:
+            query += f" AND floor <= {int(lift_limit['value'])}"
+
+        room_type = self.required_room_type(room_type, special_requests)
         # Match room type (never downgrade)
         if room_type == "single":
             query += " AND room_type IN ('single', 'double', 'family')"
@@ -825,9 +894,30 @@ class HotelAutomation:
         return None
 
     @staticmethod
+    def required_room_type(room_type: str, special_requests: str) -> str:
+        text = (special_requests or "").lower()
+        if room_type == "single" and "booked for one" in text and "partner" in text and "too" in text:
+            return "double"
+        return room_type
+
+    @staticmethod
+    def requires_step_free(accessibility, special_requests: str) -> bool:
+        text = (special_requests or "").lower()
+        return bool(accessibility) or any(
+            term in text for term in ("step_free", "step-free", "accessible")
+        ) or bool(re.search(
+            r"\b(?:can't|cannot|unable to)\b.{0,60}\b(?:step|steps|stairs|staircase)\b",
+            text,
+        ))
+
+    @staticmethod
     def requested_floor_bounds(special_requests: str):
         """Extract explicit minimum/maximum floor requirements from comments."""
         text = (special_requests or "").lower()
+        if re.search(r"\btop half of (?:the )?building\b", text):
+            return 3, None
+        if re.search(r"\b(?:the )?two lowest (?:levels|floors)\b", text):
+            return None, 2
         floor = re.search(r"\bfloor\s*(\d+)", text)
         if not floor:
             return None, None
@@ -840,16 +930,29 @@ class HotelAutomation:
 
     def room_meets_requirements(self, room_id, booking) -> bool:
         """Validate an API-provided room against the booking's hard requirements."""
-        room = db.execute_one("SELECT floor FROM rooms WHERE id = ?", (str(room_id),))
+        room = db.execute_one("SELECT floor, room_type FROM rooms WHERE id = ?", (str(room_id),))
         if not room:
             return True
         if hasattr(booking, "keys"):
-            accessibility = booking["accessibility_required"] if "accessibility_required" in booking.keys() else booking["step_free"]
-            special_requests = booking["special_requests"] if "special_requests" in booking.keys() else booking.get("comment", "")
+            keys = booking.keys()
+            accessibility = booking["accessibility_required"] if "accessibility_required" in keys else (
+                booking["step_free"] if "step_free" in keys else False
+            )
+            special_requests = booking["special_requests"] if "special_requests" in keys else (
+                booking["comment"] if "comment" in keys else ""
+            )
+            room_type = booking["room_type"] if "room_type" in keys else None
         else:
             accessibility = booking.get("accessibility_required", booking.get("step_free", False))
             special_requests = booking.get("special_requests", booking.get("comment", ""))
-        if accessibility and room["floor"] != 1:
+            room_type = booking.get("room_type")
+        if (
+            self.required_room_type(room_type, special_requests) == "double"
+            and room_type == "single"
+            and room["room_type"] == "single"
+        ):
+            return False
+        if self.requires_step_free(accessibility, special_requests) and room["floor"] != 1:
             return False
         min_floor, max_floor = self.requested_floor_bounds(
             special_requests or ""
@@ -866,11 +969,16 @@ class HotelAutomation:
         
         self.ensure_booking_from_event(data, hotel_time)
         booking = db.execute_one("SELECT * FROM bookings WHERE id = ?", (booking_id,))
-        if booking and not booking["assigned_room"]:
+        if (
+            booking
+            and booking["status"] not in ("checked_out", "completed", "cancelled", "lost")
+            and not booking["assigned_room"]
+        ):
             room = self.find_suitable_room(
                 booking["room_type"],
                 booking["accessibility_required"],
                 booking["special_requests"] or "",
+                booking["children"],
             )
             if room:
                 result = api.assign_room(booking_id, room["id"])
@@ -930,6 +1038,11 @@ class HotelAutomation:
             # immediately, then keep the normal per-cycle retry path active.
             self.sync_bookings()
             self.ensure_booking_from_event(data, hotel_time)
+            booking = db.execute_one(
+                "SELECT status FROM bookings WHERE id = ?", (booking_id,)
+            )
+            if booking and booking["status"] in ("checked_out", "completed", "cancelled", "lost"):
+                return
             if not self.assign_booking(booking_id):
                 now = datetime.utcnow().isoformat()
                 existing_pending = db.execute_one(
@@ -956,14 +1069,18 @@ class HotelAutomation:
     def assign_booking(self, booking_id: str):
         """Assign one arrived/unassigned booking using current room state."""
         booking = db.execute_one("SELECT * FROM bookings WHERE id = ?", (booking_id,))
-        if not booking or booking["assigned_room"]:
-            if not booking:
-                logger.warning("Cannot assign %s: booking details are not in the API snapshot", booking_id)
+        if not booking:
+            logger.warning("Cannot assign %s: booking details are not in the API snapshot", booking_id)
             return False
+        if booking["status"] in ("checked_out", "completed", "cancelled", "lost"):
+            return False
+        if booking["assigned_room"]:
+            return True
         room = self.find_suitable_room(
             booking["room_type"],
             bool(booking["accessibility_required"]),
             booking["special_requests"] or "",
+            booking["children"],
         )
         if not room:
             logger.warning("No suitable room available for booking %s", booking_id)
@@ -983,8 +1100,23 @@ class HotelAutomation:
         booking_id = data.get("booking_id")
         room_id = data.get("room_id") or data.get("room")
         logger.info(f"Guest checked out: booking {booking_id} from room {room_id}, event data: {data}")
+
+        if booking_id:
+            db.update("bookings", {"status": "checked_out"}, {"id": booking_id})
         
         if room_id:
+            current_room = db.execute_one(
+                "SELECT occupancy_status, current_guest_id FROM rooms WHERE id = ?", (room_id,)
+            )
+            if (
+                current_room and current_room["occupancy_status"] == "occupied"
+                and current_room["current_guest_id"]
+                and str(current_room["current_guest_id"]) != str(booking_id)
+            ):
+                logger.warning(
+                    "Ignoring stale checkout for room %s: another guest occupies it", room_id
+                )
+                return
             # Update room status
             db.update("rooms", {
                 "occupancy_status": "vacant",
@@ -1043,14 +1175,10 @@ class HotelAutomation:
         room_id = data.get("room_id") or data.get("room")
         logger.info(f"Room repaired: {room_id}")
         
-        # Mark room as working
-        db.update("rooms", {"maintenance_status": "working"}, {"id": room_id})
-        
         # Mark repair job as complete
         job = db.execute_one("""
             SELECT id FROM repair_jobs
-            WHERE room_id = ? AND status IN ('pending', 'in_progress')
-            ORDER BY CASE status WHEN 'in_progress' THEN 0 ELSE 1 END
+            WHERE room_id = ? AND status = 'in_progress'
             LIMIT 1
         """, (room_id,))
         
@@ -1061,6 +1189,49 @@ class HotelAutomation:
                 "end_time": datetime.utcnow().isoformat()
             }, {"job_id": job[0], "status": "working"})
             logger.info(f"Marked repair job complete for room {room_id}")
+
+        remaining = db.execute_one("""
+            SELECT id FROM repair_jobs
+            WHERE room_id = ? AND status IN ('pending', 'in_progress')
+            LIMIT 1
+        """, (room_id,))
+        db.update("rooms", {
+            "maintenance_status": "broken" if remaining else "working",
+        }, {"id": room_id})
+
+    @staticmethod
+    def is_running_toilet(text: str) -> bool:
+        return re.search(r"\btoilet\b.{0,30}\b(?:keeps|constantly|continually)\s+running\b", text.lower()) is not None
+
+    @staticmethod
+    def is_wall_unit_blowing_warm(text: str) -> bool:
+        lowered = text.lower()
+        return (
+            re.search(r"\bunit\b.{0,30}\bwall\b", lowered) is not None
+            and re.search(r"\bblows?\s+(?:warm|hot)\s+air\b", lowered) is not None
+        )
+
+    @staticmethod
+    def is_unsecured_door(text: str) -> bool:
+        lowered = text.lower()
+        return (
+            re.search(r"\b(?:door|darwaza)\b", lowered) is not None
+            and re.search(r"\block\b", lowered) is not None
+            and re.search(r"\b(?:nahi|nahin|won't|doesn't|cannot|can't|not)\b", lowered) is not None
+        )
+
+    @staticmethod
+    def is_safety_message(text: str) -> bool:
+        lowered = text.lower()
+        return HotelAutomation.is_unsecured_door(text) or any(word in lowered for word in (
+            "safety", "burning", "smoke", "fire", "hurt", "injury", "emergency",
+        )) or (
+            any(word in lowered for word in ("water", "leak", "drip"))
+            and any(word in lowered for word in ("electric", "socket", "outlet", "light", "wiring"))
+        ) or (
+            re.search(r"\b(?:slipped|fell|fallen)\b", lowered) is not None
+            and re.search(r"\b(?:swell\w*|swollen|pain\w*|injur\w*|bleed\w*)\b", lowered) is not None
+        )
 
     def on_guest_message(self, data: Dict, hotel_time):
         """Handle guest message event - create message record and auto-reply if urgent."""
@@ -1079,8 +1250,7 @@ class HotelAutomation:
             or ""
         )
         lowered = message_text.lower()
-        safety = data.get("safety", False) or any(word in lowered for word in
-            ("safety", "burning", "smoke", "fire", "hurt", "injury", "emergency"))
+        safety = data.get("safety", False) or self.is_safety_message(message_text)
         refund = any(word in lowered for word in ("refund", "money back", "compensation", "money"))
         
         logger.info(f"Guest message from booking {booking_id}: {message_text}")
@@ -1126,7 +1296,7 @@ class HotelAutomation:
         if not any(word in lowered for word in (
             "broken", "repair", "water", "air conditioning", "shower",
             "hot", "cold", "not working",
-        )):
+        )) and not self.is_running_toilet(message_text) and not self.is_wall_unit_blowing_warm(message_text) and not self.is_unsecured_door(message_text):
             return False
 
         booking = db.execute_one(
@@ -1136,12 +1306,16 @@ class HotelAutomation:
         if not booking or not booking["assigned_room"]:
             return False
 
+        safety = message.get("message_type") == "safety" or self.is_safety_message(message_text)
         existing_repair = db.execute_one("""
-            SELECT id FROM repair_jobs
+            SELECT id, status, priority FROM repair_jobs
             WHERE source_message_id = ?
                OR (source_message_id IS NULL AND room_id = ? AND description = ?)
         """, (message.get("message_id"), booking["assigned_room"], message_text))
         if existing_repair:
+            if safety and existing_repair["status"] in ("pending", "in_progress") and existing_repair["priority"] != "urgent":
+                db.update("repair_jobs", {"priority": "urgent"}, {"id": existing_repair["id"]})
+                logger.warning("Upgraded safety repair %s to urgent", existing_repair["id"])
             return True
 
         room_id = str(booking["assigned_room"])
@@ -1151,7 +1325,7 @@ class HotelAutomation:
             "room_id": room_id,
             "source_message_id": message.get("message_id"),
             "status": "pending",
-            "priority": "urgent" if message.get("message_type") == "safety" else "normal",
+            "priority": "urgent" if safety else "normal",
             "description": message_text,
             "requester_name": booking["guest_name"] or message.get("booking_id"),
             "created_at": datetime.utcnow().isoformat(),
@@ -1176,6 +1350,9 @@ class HotelAutomation:
             or ""
         ).lower()
         logger.info(f"Notice received: {notice_text}")
+
+        if self.record_lift_notice(notice_text):
+            return
         
         # Detect inspector notice
         if "inspector" in notice_text or "inspection" in notice_text:
@@ -1186,6 +1363,213 @@ class HotelAutomation:
         # Detect guest issues
         elif "guest" in notice_text or "waiting" in notice_text:
             self.handle_guest_issue_notice(data, hotel_time)
+
+    @staticmethod
+    def record_lift_notice(text: str) -> bool:
+        """Persist the highest floor reachable by the lift for this hotel day."""
+        match = re.search(r"\blift\s+now\s+stops\s+at\s+floor\s+(\d+)", text.lower())
+        if not match:
+            return False
+        floor = int(match.group(1))
+        existing = db.execute_one("SELECT value FROM run_state WHERE key = 'lift_max_floor'")
+        if existing:
+            db.update("run_state", {"value": str(floor)}, {"key": "lift_max_floor"})
+        else:
+            db.insert("run_state", {"key": "lift_max_floor", "value": str(floor)})
+        logger.warning("Lift outage: guests with children must stay at or below floor %s", floor)
+        return True
+
+    def recover_lift_notices(self) -> bool:
+        """Recover an outage notice already consumed before this worker started."""
+        if self.lift_notices_recovered:
+            return True
+        cursor = 0
+        seen = set()
+        while True:
+            page = api.get_events_page(after=cursor)
+            if page is None:
+                logger.error("Cannot recover lift notices: event history unavailable")
+                return False
+            events = page.get("events", [])
+            for event in events:
+                if event.get("type") == "notice":
+                    data = event.get("data") or {}
+                    self.record_lift_notice(
+                        data.get("text") or data.get("message") or data.get("content") or ""
+                    )
+            next_cursor = page.get("next") or page.get("next_after") or page.get("cursor")
+            if not events or next_cursor is None or str(next_cursor) in seen:
+                break
+            seen.add(str(next_cursor))
+            cursor = next_cursor
+        self.lift_notices_recovered = True
+        return True
+
+    def move_booking(self, booking, replacement) -> bool:
+        """Persist a successful room reassignment until the hourly report catches up."""
+        old_room = str(booking["assigned_room"])
+        new_room = str(replacement["id"])
+        if not api.assign_room(booking["id"], new_room):
+            logger.warning("Failed to move booking %s from %s to %s", booking["id"], old_room, new_room)
+            return False
+        key = f"relocated:{booking['id']}"
+        if db.execute_one("SELECT key FROM run_state WHERE key = ?", (key,)):
+            db.update("run_state", {"value": new_room}, {"key": key})
+        else:
+            db.insert("run_state", {"key": key, "value": new_room})
+        db.update("bookings", {"assigned_room": new_room}, {"id": booking["id"]})
+        room = db.execute_one("SELECT current_guest_id FROM rooms WHERE id = ?", (old_room,))
+        if room and str(room["current_guest_id"]) == str(booking["id"]):
+            db.update("rooms", {
+                "occupancy_status": "vacant", "current_guest_id": None,
+                "cleanliness_status": "dirty",
+            }, {"id": old_room})
+            db.update("rooms", {
+                "occupancy_status": "occupied", "current_guest_id": booking["id"],
+            }, {"id": new_room})
+        logger.info("Moved booking %s from room %s to %s", booking["id"], old_room, new_room)
+        return True
+
+    def handle_lift_relocations(self) -> None:
+        """Move affected families, freeing suitable future reservations if needed."""
+        limit = db.execute_one("SELECT value FROM run_state WHERE key = 'lift_max_floor'")
+        if not limit:
+            return
+        max_floor = int(limit["value"])
+        affected = db.execute("""
+            SELECT b.* FROM bookings b JOIN rooms r ON r.id = b.assigned_room
+            WHERE b.children > 0 AND r.floor > ?
+              AND b.status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
+            ORDER BY CASE WHEN b.status = 'in_house' THEN 0 ELSE 1 END, b.created_at
+        """, (max_floor,))
+        for booking in affected:
+            replacement = self.find_suitable_room(
+                booking["room_type"], bool(booking["accessibility_required"]),
+                booking["special_requests"] or "", booking["children"],
+            )
+            if not replacement:
+                reservations = db.execute("""
+                    SELECT b.* FROM bookings b JOIN rooms r ON r.id = b.assigned_room
+                    WHERE r.floor <= ? AND r.occupancy_status = 'vacant'
+                      AND r.cleanliness_status = 'clean' AND r.maintenance_status = 'working'
+                      AND r.inspection_hold = 0 AND b.status = 'expected'
+                      AND COALESCE(b.children, 0) = 0 AND NOT COALESCE(b.accessibility_required, 0)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM cleaning_jobs c WHERE c.room_id = r.id
+                            AND c.status IN ('pending', 'in_progress')
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM bookings other
+                          WHERE other.assigned_room = r.id AND other.id != b.id
+                            AND other.status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
+                      )
+                      AND (r.room_type = ? OR (r.room_type = 'family' AND ? IN ('single', 'double'))
+                           OR (r.room_type = 'double' AND ? = 'single'))
+                    ORDER BY r.floor, r.id
+                """, (max_floor, booking["room_type"], booking["room_type"], booking["room_type"]))
+                for reserved in reservations:
+                    text = (reserved["special_requests"] or "").lower()
+                    if any(term in text for term in ("stair", "step", "crutch", "wheelchair", "lower", "low floor")):
+                        continue
+                    if not self.room_meets_requirements(reserved["assigned_room"], booking):
+                        continue
+                    alternative = self.find_suitable_room(
+                        reserved["room_type"], False, text, 0, max_floor + 1,
+                    )
+                    if alternative and self.move_booking(reserved, alternative):
+                        replacement = self.find_suitable_room(
+                            booking["room_type"], bool(booking["accessibility_required"]),
+                            booking["special_requests"] or "", booking["children"],
+                        )
+                        if replacement:
+                            break
+            if not replacement:
+                logger.error("No lower-floor room available for affected booking %s", booking["id"])
+                continue
+            self.move_booking(booking, replacement)
+
+    def handle_accessibility_relocations(self) -> None:
+        """Relocate guests whose assigned room violates a step-free requirement."""
+        assigned = db.execute("""
+            SELECT b.*, r.floor FROM bookings b JOIN rooms r ON r.id = b.assigned_room
+            WHERE r.floor != 1 AND b.status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
+            ORDER BY CASE WHEN b.status = 'in_house' THEN 0 ELSE 1 END, b.created_at
+        """)
+        for booking in assigned:
+            if not self.requires_step_free(booking["accessibility_required"], booking["special_requests"] or ""):
+                continue
+            replacement = self.find_suitable_room(
+                booking["room_type"], True, booking["special_requests"] or "", booking["children"],
+            )
+            if not replacement:
+                cleaning_room = db.execute_one("""
+                    SELECT r.id FROM rooms r
+                    WHERE r.floor = 1 AND r.occupancy_status = 'vacant'
+                      AND r.cleanliness_status = 'dirty' AND r.maintenance_status = 'working'
+                      AND r.inspection_hold = 0
+                      AND (r.room_type = ? OR (r.room_type = 'family' AND ? IN ('single', 'double'))
+                           OR (r.room_type = 'double' AND ? = 'single'))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM bookings other WHERE other.assigned_room = r.id
+                            AND other.status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
+                            AND other.id NOT IN (
+                                SELECT substr(key, 9) FROM run_state WHERE key LIKE 'missing:%'
+                            )
+                      )
+                    LIMIT 1
+                """, (booking["room_type"], booking["room_type"], booking["room_type"]))
+                if cleaning_room:
+                    logger.warning(
+                        "Waiting for room %s to be cleaned for step-free booking %s",
+                        cleaning_room["id"], booking["id"],
+                    )
+                    continue
+                occupants = db.execute("""
+                    SELECT b.* FROM bookings b JOIN rooms r ON r.id = b.assigned_room
+                    WHERE r.floor = 1 AND r.occupancy_status = 'occupied'
+                      AND r.current_guest_id = b.id AND b.status = 'in_house'
+                      AND (r.room_type = ? OR (r.room_type = 'family' AND ? IN ('single', 'double'))
+                           OR (r.room_type = 'double' AND ? = 'single'))
+                    ORDER BY COALESCE(b.children, 0), r.id
+                """, (booking["room_type"], booking["room_type"], booking["room_type"]))
+                for occupant in occupants:
+                    text = occupant["special_requests"] or ""
+                    if self.requires_step_free(occupant["accessibility_required"], text):
+                        continue
+                    alternative = self.find_suitable_room(
+                        occupant["room_type"], False, text, occupant["children"], 2, 2,
+                    )
+                    if alternative and self.move_booking(occupant, alternative):
+                        replacement = self.find_suitable_room(
+                            booking["room_type"], True, booking["special_requests"] or "",
+                            booking["children"],
+                        )
+                        if replacement:
+                            break
+            if not replacement:
+                logger.error("No step-free room available for booking %s", booking["id"])
+                continue
+            self.move_booking(booking, replacement)
+
+    def handle_floor_relocations(self) -> None:
+        """Correct existing assignments that violate explicit floor requests."""
+        bookings = db.execute("""
+            SELECT b.* FROM bookings b JOIN rooms r ON r.id = b.assigned_room
+            WHERE b.status NOT IN ('checked_out', 'completed', 'cancelled', 'lost')
+        """)
+        for booking in bookings:
+            if self.room_meets_requirements(booking["assigned_room"], booking):
+                continue
+            if self.requires_step_free(booking["accessibility_required"], booking["special_requests"] or ""):
+                continue
+            replacement = self.find_suitable_room(
+                booking["room_type"], bool(booking["accessibility_required"]),
+                booking["special_requests"] or "", booking["children"],
+            )
+            if not replacement:
+                logger.error("No suitable room for floor request for booking %s", booking["id"])
+                continue
+            self.move_booking(booking, replacement)
 
     def handle_inspector_notice(self, data: Dict, hotel_time):
         """Handle inspector notification with room relocation workflow."""
@@ -1271,6 +1655,7 @@ class HotelAutomation:
                 booking["room_type"],
                 bool(booking["accessibility_required"]),
                 booking["special_requests"] or "",
+                booking["children"],
             )
             if not replacement:
                 logger.warning("No suitable replacement for inspection room %s", room_id)

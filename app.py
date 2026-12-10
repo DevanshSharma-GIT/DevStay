@@ -297,8 +297,42 @@ def get_dashboard():
         waiting_bookings = [
             booking for booking in bookings
             if booking["assigned_room"] is None
-            and booking["status"] not in ("checked_out", "completed", "cancelled")
+            and booking["status"] not in ("checked_out", "completed", "cancelled", "lost")
         ]
+        rooms_by_id = {room["id"]: room for room in rooms}
+        lift_limit = db.execute_one("SELECT value FROM run_state WHERE key = 'lift_max_floor'")
+        for booking in bookings:
+            room = rooms_by_id.get(booking["assigned_room"])
+            if not room or booking["status"] in ("checked_out", "completed", "cancelled", "lost"):
+                continue
+            inaccessible = automation.requires_step_free(
+                booking["accessibility_required"], booking["special_requests"] or ""
+            ) and room["floor"] != 1
+            lift_blocked = (
+                lift_limit and booking["children"] and room["floor"] > int(lift_limit["value"])
+            )
+            min_floor, max_floor = automation.requested_floor_bounds(booking["special_requests"] or "")
+            floor_mismatch = (
+                (min_floor is not None and room["floor"] < min_floor)
+                or (max_floor is not None and room["floor"] > max_floor)
+            )
+            if inaccessible or lift_blocked or floor_mismatch:
+                waiting_bookings.append(booking)
+        known_booking_ids = {booking["id"] for booking in bookings}
+        waiting_bookings.extend(
+            {
+                "id": pending["booking_id"],
+                "status": "waiting",
+                "arrival_time": pending["received_at"],
+                "assigned_room": None,
+                "room_type": None,
+                "guest_name": None,
+                "special_requests": None,
+                "accessibility_required": None,
+            }
+            for pending in rows("SELECT * FROM pending_arrivals")
+            if pending["booking_id"] not in known_booking_ids
+        )
 
         return jsonify({
             "status": {
