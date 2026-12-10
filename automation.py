@@ -931,11 +931,23 @@ class HotelAutomation:
             self.sync_bookings()
             self.ensure_booking_from_event(data, hotel_time)
             if not self.assign_booking(booking_id):
-                db.insert("pending_arrivals", {
-                    "booking_id": booking_id,
-                    "received_at": datetime.utcnow().isoformat(),
-                    "last_attempt": datetime.utcnow().isoformat(),
-                })
+                now = datetime.utcnow().isoformat()
+                existing_pending = db.execute_one(
+                    "SELECT booking_id FROM pending_arrivals WHERE booking_id = ?",
+                    (booking_id,),
+                )
+                if existing_pending:
+                    db.update(
+                        "pending_arrivals",
+                        {"last_attempt": now},
+                        {"booking_id": booking_id},
+                    )
+                else:
+                    db.insert("pending_arrivals", {
+                        "booking_id": booking_id,
+                        "received_at": now,
+                        "last_attempt": now,
+                    })
                 logger.warning(
                     "Arrival %s has no assignment yet; will retry next cycle",
                     booking_id,

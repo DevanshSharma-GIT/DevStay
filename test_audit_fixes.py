@@ -339,6 +339,23 @@ def test_arrival_without_booking_snapshot_is_retried(monkeypatch):
     ) == []
 
 
+def test_duplicate_arrival_does_not_crash_pending_queue(monkeypatch):
+    database = Database(":memory:")
+    monkeypatch.setattr(automation_module, "db", database)
+    engine = automation_module.HotelAutomation()
+    monkeypatch.setattr(engine, "sync_bookings", lambda: None)
+
+    arrival = {"booking_id": "B-DUPLICATE"}
+    engine.on_guest_arrived(arrival, 851)
+    engine.on_guest_arrived(arrival, 851)
+
+    pending = database.execute(
+        "SELECT booking_id FROM pending_arrivals WHERE booking_id = ?",
+        ("B-DUPLICATE",),
+    )
+    assert len(pending) == 1
+
+
 def test_guest_request_event_is_stored_and_replied(monkeypatch):
     database = Database(":memory:")
     monkeypatch.setattr(automation_module, "db", database)
